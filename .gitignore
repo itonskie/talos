@@ -42,6 +42,9 @@ env/
 *.key
 secrets/
 
+# Local Claude Code overrides (per-machine, not shared)
+CLAUDE.local.md
+
 # Build / logs
 build/
 *.log
