@@ -44,6 +44,7 @@ secrets/
 
 # Local Claude Code overrides (per-machine, not shared)
 CLAUDE.local.md
+.claude/settings.local.json
 
 # Build / logs
 build/
