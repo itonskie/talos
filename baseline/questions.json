@@ -1,0 +1,14 @@
+{
+  "_comment": "LOCKED question set for the wire-pod baseline. Reused VERBATIM for the Talos 'after' so the comparison is apples-to-apples. Do not edit after measuring wire-pod. trials = how many times each question is asked.",
+  "trials": 5,
+  "questions": [
+    { "id": "cmd-time",    "type": "command",   "say": "Hey Vector, what time is it?",              "expect": "speaks the current time" },
+    { "id": "cmd-timer",   "type": "command",   "say": "Hey Vector, set a timer for one minute.",   "expect": "confirms a 1-minute timer" },
+    { "id": "cmd-weather", "type": "command",   "say": "Hey Vector, what's the weather?",           "expect": "gives a weather report" },
+    { "id": "cmd-battery", "type": "command",   "say": "Hey Vector, how is your battery?",           "expect": "reports battery state" },
+    { "id": "know-tall",   "type": "knowledge", "say": "Hey Vector, how tall is the Eiffel Tower?", "expect": "~330 metres / 1083 feet" },
+    { "id": "know-capital","type": "knowledge", "say": "Hey Vector, what's the capital of Japan?",   "expect": "Tokyo" },
+    { "id": "know-math",   "type": "knowledge", "say": "Hey Vector, what's seven times eight?",      "expect": "56" },
+    { "id": "know-who",    "type": "knowledge", "say": "Hey Vector, who wrote Romeo and Juliet?",    "expect": "Shakespeare" }
+  ]
+}
