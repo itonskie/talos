@@ -21,6 +21,8 @@
 /bin/
 /dist/
 vendor/
+# compiled cloud server binary (go build -o talos .)
+cloud/talos
 
 # Python
 __pycache__/

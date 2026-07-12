@@ -29,7 +29,9 @@ func TestHandshakePresentsEscapePodCert(t *testing.T) {
 		t.Fatalf("listenTLS: %v", err)
 	}
 	defer ln.Close()
-	go acceptLoop(ln)
+	srv := newGRPCServer()
+	go srv.Serve(ln)
+	defer srv.GracefulStop()
 
 	// Build a client trust store containing exactly the escape-pod cert, so a
 	// successful verify proves the server presented *that* cert.

@@ -32,6 +32,9 @@ func loadKeyPair(certPath, keyPath string) (tls.Certificate, error) {
 func newTLSConfig(cert tls.Certificate) *tls.Config {
 	return &tls.Config{
 		MinVersion: tls.VersionTLS12,
+		// Advertise HTTP/2 via ALPN. gRPC runs on h2 and its client refuses to
+		// talk to a server that didn't negotiate it in the TLS handshake.
+		NextProtos: []string{"h2"},
 		GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
 			// Present our one cert when the client asked for the name we own,
 			// or sent no SNI name at all. Refuse names we don't hold.
