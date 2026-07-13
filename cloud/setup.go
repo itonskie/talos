@@ -1,6 +1,9 @@
 package main
 
-import "net/http"
+import (
+	"log"
+	"net/http"
+)
 
 // newSetupHandler builds the HTTP handler that serves the Bluetooth onboarding
 // page — "the shell" — out of dir (the setup/ directory holding index.html and,
@@ -35,6 +38,10 @@ func newSetupHandler(dir string) http.Handler {
 // handleSessions answers the onboarding engine's login POST. See the mux
 // registration above for why it exists.
 func handleSessions(w http.ResponseWriter, r *http.Request) {
+	// Log so the terminal shows whether the engine's login step (doCloudLogin)
+	// actually reached Talos, and with what method.
+	log.Printf("setup: /sessions %s from %s", r.Method, r.RemoteAddr)
+
 	// POST-only: the engine never GETs this, and an endpoint that 200s every
 	// method is an accident, not a decision.
 	if r.Method != http.MethodPost {
