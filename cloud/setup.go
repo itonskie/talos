@@ -22,5 +22,28 @@ func newSetupHandler(dir string) http.Handler {
 	handler := http.StripPrefix("/setup/", fs)
 	mux.Handle("/setup/", handler)
 
+	// The vendored engine POSTs here during "Activate" (doCloudLogin ->
+	// accountEndpoints + "/sessions", and we retargeted accountEndpoints at
+	// Talos). The engine discards the response, so this only has to answer with
+	// success to let the flow reach the real authenticate step — with no call
+	// to techshop82. This is what makes onboarding one Talos interface.
+	mux.HandleFunc("/sessions", handleSessions)
+
 	return mux
+}
+
+// handleSessions answers the onboarding engine's login POST. See the mux
+// registration above for why it exists.
+func handleSessions(w http.ResponseWriter, r *http.Request) {
+	// POST-only: the engine never GETs this, and an endpoint that 200s every
+	// method is an accident, not a decision.
+	if r.Method != http.MethodPost {
+		http.Error(w, "use POST", http.StatusMethodNotAllowed)
+		return
+	}
+	// The engine (doCloudLogin) discards the body and only checks for a 2xx, so
+	// an empty JSON object is enough to resolve its promise and let authenticate
+	// proceed — with no call to techshop82.
+	w.WriteHeader(http.StatusOK)
+	w.Write([]byte("{}"))
 }
