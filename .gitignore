@@ -61,6 +61,9 @@ baseline/results.json
 # Compiled Talos cloud binary (built by `go build` inside cloud/)
 /cloud/cloud
 
+# Captured voice utterances (recordings of the user — never commit)
+cloud/audio/
+
 # Onboarding page exceptions: these paths match the generic vendor/ (Go) and
 # env/ (Python venv) rules above, but here they are intentional vendored assets
 # (the RTS engine source + LICENSE) and the page's endpoint config — keep them.

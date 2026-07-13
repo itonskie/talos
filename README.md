@@ -8,11 +8,19 @@ Early design phase. See **[Issues](../../issues)** for the current roadmap, open
 
 ## Running locally
 
-The `cloud/` Go server is runnable today. It needs **Go** and a local TLS key at `cloud/certs/ep.key` (not checked in). From the repo root:
+The `cloud/` Go server is runnable today. It needs:
+
+- **Go**
+- A local TLS key at `cloud/certs/ep.key` (not checked in)
+- **libopus + libopusfile** for voice decoding (the cloud uses cgo to call them). On macOS: `brew install opus opusfile pkg-config`.
+
+From the repo root:
 
 ```
 make dev    # run locally, no sudo — /setup page at http://127.0.0.1:8080/setup/
 make run    # robot mode: binds :443 + announces escapepod.local over mDNS (needs sudo)
+make voice  # robot mode + capture voice to cloud/audio/*.wav (needs sudo)
+make play   # play back the most recent captured utterance
 make test   # Go test suite
 make help   # list all targets
 ```
