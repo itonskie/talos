@@ -75,3 +75,51 @@ func TestAssociatePrimaryUserMintsAcceptableToken(t *testing.T) {
 		}
 	}
 }
+
+// TestRefreshTokenMintsAcceptableToken asserts the refresh path returns a token
+// the robot will accept and store. The robot calls this ~21h in (at ExpiresAt −
+// 3h), re-parses data.token, and keeps using the connection — so the refreshed
+// JWT must carry the same six claims as the associate path, or the voice path
+// breaks a day after it started working. The client sets refresh_jwt_tokens,
+// which is what asks us to mint a new JWT (vs. a session-only refresh).
+func TestRefreshTokenMintsAcceptableToken(t *testing.T) {
+	srv := newTokenServer()
+
+	resp, err := srv.RefreshToken(context.Background(), &tokenpb.RefreshTokenRequest{
+		RefreshJwtTokens: true,
+	})
+	if err != nil {
+		t.Fatalf("RefreshToken: %v", err)
+	}
+
+	bundle := resp.GetData()
+	if bundle == nil {
+		t.Fatal("response has no TokenBundle")
+	}
+	if bundle.GetToken() == "" {
+		t.Fatal("bundle.Token (the refreshed JWT) is empty")
+	}
+
+	parsed, _, err := jwt.NewParser().ParseUnverified(bundle.GetToken(), jwt.MapClaims{})
+	if err != nil {
+		t.Fatalf("refreshed token is not a well-formed JWT: %v", err)
+	}
+	claims, ok := parsed.Claims.(jwt.MapClaims)
+	if !ok {
+		t.Fatalf("claims are not a MapClaims: %T", parsed.Claims)
+	}
+
+	for _, name := range requiredClaims {
+		v, present := claims[name]
+		if !present {
+			t.Errorf("refreshed token missing required claim %q", name)
+			continue
+		}
+		if _, isString := v.(string); !isString {
+			t.Errorf("claim %q must be a string, got %T", name, v)
+		}
+	}
+	if claims["token_type"] != "user+robot" {
+		t.Errorf("token_type = %v, want \"user+robot\"", claims["token_type"])
+	}
+}

@@ -61,6 +61,31 @@ func (s *tokenServer) AssociatePrimaryUser(ctx context.Context, req *tokenpb.Ass
 	}, nil
 }
 
+// RefreshToken is what keeps an already-onboarded robot alive. It never calls
+// this on connect — only once its stored token crosses ExpiresAt − 3h (~21h in
+// for a 24h token). If we returned Unimplemented here, the robot would hard-fail
+// the whole call instead of reusing its still-valid token, and the voice path
+// would break a day after it started working. The client presents its current
+// JWT as metadata (no validation needed on our side) and sets refresh_jwt_tokens
+// when it wants a fresh JWT minted.
+func (s *tokenServer) RefreshToken(ctx context.Context, req *tokenpb.RefreshTokenRequest) (*tokenpb.RefreshTokenResponse, error) {
+	log.Printf("token: RefreshToken (refresh_jwt_tokens=%v)", req.GetRefreshJwtTokens())
+
+	jwtStr, err := mintToken(defaultESN)
+	if err != nil {
+		return nil, fmt.Errorf("mint token: %w", err)
+	}
+	// The robot re-parses and stores response.Data.Token, so this must hand back
+	// a fresh, well-formed JWT with the same six claims as the associate path.
+	// See the Learn-by-Doing note for the exact shape and Go syntax.
+	return &tokenpb.RefreshTokenResponse{
+		Data: &tokenpb.TokenBundle{
+			Token: jwtStr,
+			ClientToken: newClientToken(),
+		},
+	}, nil
+}
+
 // mintToken builds and signs the JWT the robot reads for its identity. The
 // signature is throwaway (the robot never checks it); what has to be exactly
 // right is the set of claims.
@@ -70,11 +95,10 @@ func mintToken(esn string) (string, error) {
 		return "", fmt.Errorf("generate throwaway signing key: %w", err)
 	}
 
-	// TODO(human): build the claims map the robot's parser requires.
-	//
-	// Replace this empty map. The robot reads six claims and rejects the token
-	// if any is missing or the wrong type — the test in token_test.go encodes
-	// the exact contract. See the Learn-by-Doing note for the full spec.
+	// The robot reads these six claims and rejects the token if any is missing
+	// or the wrong type — token_test.go encodes the exact contract. iat/expires
+	// are time.Time values, which JSON-marshal to RFC3339 strings (what the
+	// robot's .(string) assertion expects).
 	claims := jwt.MapClaims{
 		"token_id": randomHex(16),
 		"token_type": tokenType,
