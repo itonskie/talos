@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Talos — Onboard a Vector</title>
+  <style>
+    body { font: 16px/1.5 system-ui, sans-serif; max-width: 34rem; margin: 3rem auto; padding: 0 1rem; color: #1a1a1a; }
+    h1 { font-size: 1.4rem; }
+    ol { padding-left: 1.2rem; }
+    li { margin: 0.75rem 0; }
+    .step { font-weight: 600; }
+    .pending { color: #a15c00; background: #fff6e5; padding: 0.75rem 1rem; border-radius: 8px; }
+    code { background: #f0f0f0; padding: 0.1rem 0.3rem; border-radius: 4px; }
+  </style>
+</head>
+<body>
+  <!-- talos-setup-page: stable marker the server test asserts on -->
+  <h1>Onboard a Vector to Talos</h1>
+  <p>This page pairs with a Vector over Bluetooth, sends it WiFi, then pokes it to
+     authenticate against Talos's cloud (<code>escapepod.local:443</code>).</p>
+
+  <ol>
+    <li><span class="step">Pair</span> — connect to the robot over Web Bluetooth.</li>
+    <li><span class="step">WiFi</span> — send the network name and password.</li>
+    <li><span class="step">Authenticate</span> — send the session token so the robot
+        calls Talos's <code>AssociatePrimaryUser</code>.</li>
+  </ol>
+
+  <p class="pending">
+    Engine pending: the RTS Bluetooth/crypto engine (<code>rts-js</code>, vendored from
+    the keriganc/techshop82 fork) is not wired in yet. This is the static shell Talos
+    serves; the engine and live buttons land in the next slice.
+  </p>
+</body>
+</html>
