@@ -21,6 +21,7 @@ func main() {
 	mdns := flag.Bool("mdns", true, "announce the service over mDNS")
 	setupAddr := flag.String("setup-addr", "127.0.0.1:8080", "plain-HTTP listen address for the /setup onboarding page")
 	setupDir := flag.String("setup-dir", "setup", "directory holding the /setup static page")
+	jdocsFile := flag.String("jdocs-file", "jdocs.json", "file the jdocs document store persists to (so settings survive restarts)")
 	flag.Parse()
 
 	cert, err := loadKeyPair(*certPath, *keyPath)
@@ -56,7 +57,7 @@ func main() {
 		}
 	}
 
-	grpcServer := newGRPCServer()
+	grpcServer := newGRPCServer(*jdocsFile)
 	// One gRPC server can accept from several listeners; serve both ports.
 	for _, l := range []net.Listener{ln, ln2} {
 		l := l
@@ -68,7 +69,7 @@ func main() {
 			}
 		}()
 	}
-	log.Printf("talos cloud: gRPC serving (Token) on :443 and :8084")
+	log.Printf("talos cloud: gRPC serving (Token, Jdocs) on :443 and :8084")
 
 	// The onboarding page: a plain-HTTP static server, separate from the gRPC
 	// :443 cloud door. Defaults to 127.0.0.1 so it is only reachable over an

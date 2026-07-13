@@ -29,7 +29,7 @@ func TestAssociatePrimaryUserOverGRPC(t *testing.T) {
 		t.Fatalf("listenTLS: %v", err)
 	}
 	defer ln.Close()
-	srv := newGRPCServer()
+	srv := newGRPCServer("") // "" = in-memory jdocs store, no file
 	go srv.Serve(ln)
 	defer srv.GracefulStop()
 
