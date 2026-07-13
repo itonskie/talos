@@ -61,6 +61,29 @@ func (s *tokenServer) AssociatePrimaryUser(ctx context.Context, req *tokenpb.Ass
 	}, nil
 }
 
+// AssociateSecondaryClient is what an ALREADY-associated robot calls when it
+// onboards again (e.g. against Talos): instead of AssociatePrimaryUser it adds
+// the new app/client as a secondary and expects a fresh token bundle back. The
+// robot's log named this exactly — "method AssociateSecondaryClient not
+// implemented" made vic-cloud report "CloudAuth could not connect", failing the
+// BLE authenticate step. Same shape as the other token methods: mint a JWT and
+// return it in a TokenBundle.
+func (s *tokenServer) AssociateSecondaryClient(ctx context.Context, req *tokenpb.AssociateSecondaryClientRequest) (*tokenpb.AssociateSecondaryClientResponse, error) {
+	log.Printf("token: AssociateSecondaryClient from client=%q (esn=%s)", req.GetClientName(), defaultESN)
+
+	jwtStr, err := mintToken(defaultESN)
+	if err != nil {
+		return nil, fmt.Errorf("mint token: %w", err)
+	}
+
+	return &tokenpb.AssociateSecondaryClientResponse{
+		Data: &tokenpb.TokenBundle{
+			Token:       jwtStr,
+			ClientToken: newClientToken(),
+		},
+	}, nil
+}
+
 // RefreshToken is what keeps an already-onboarded robot alive. It never calls
 // this on connect — only once its stored token crosses ExpiresAt − 3h (~21h in
 // for a 24h token). If we returned Unimplemented here, the robot would hard-fail
