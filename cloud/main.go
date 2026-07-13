@@ -14,7 +14,8 @@ import (
 )
 
 func main() {
-	addr := flag.String("addr", ":443", "TLS listen address (host:port)")
+	addr := flag.String("addr", ":443", "primary TLS listen address (chipper/voice)")
+	addr2 := flag.String("addr-token", ":8084", "second TLS listen address for token + jdocs (escape-pod firmware dials these on :8084, not :443)")
 	certPath := flag.String("cert", "certs/ep.crt", "path to the TLS certificate (PEM)")
 	keyPath := flag.String("key", "certs/ep.key", "path to the TLS private key (PEM)")
 	mdns := flag.Bool("mdns", true, "announce the service over mDNS")
@@ -27,12 +28,24 @@ func main() {
 		log.Fatalf("talos: %v", err)
 	}
 
-	ln, err := listenTLS(*addr, newTLSConfig(cert))
+	cfg := newTLSConfig(cert)
+	ln, err := listenTLS(*addr, cfg)
 	if err != nil {
 		log.Fatalf("talos: listen: %v", err)
 	}
 	defer ln.Close()
 	log.Printf("talos cloud: TLS listening on %s (serving CN=%s)", ln.Addr(), serverName)
+
+	// The escape-pod firmware dials the token + jdocs services on :8084 (only
+	// chipper/voice is on :443), so serve gRPC there too — same cert, same
+	// services. Verified from the robot's own log: it dialed <mac>:8084 for
+	// jdocs and got connection refused because we only had :443 open.
+	ln2, err := listenTLS(*addr2, cfg)
+	if err != nil {
+		log.Fatalf("talos: listen %s: %v", *addr2, err)
+	}
+	defer ln2.Close()
+	log.Printf("talos cloud: TLS also listening on %s (token/jdocs)", ln2.Addr())
 
 	if *mdns {
 		if stop, err := announceMDNS(serverName, ln.Addr().(*net.TCPAddr).Port); err != nil {
@@ -44,14 +57,18 @@ func main() {
 	}
 
 	grpcServer := newGRPCServer()
-	go func() {
-		// Serve returns ErrServerStopped after GracefulStop; that's the normal
-		// shutdown path, not an error worth shouting about.
-		if err := grpcServer.Serve(ln); err != nil && err != grpc.ErrServerStopped {
-			log.Printf("talos cloud: grpc serve: %v", err)
-		}
-	}()
-	log.Printf("talos cloud: gRPC serving (Token)")
+	// One gRPC server can accept from several listeners; serve both ports.
+	for _, l := range []net.Listener{ln, ln2} {
+		l := l
+		go func() {
+			// Serve returns ErrServerStopped after GracefulStop; that's the normal
+			// shutdown path, not an error worth shouting about.
+			if err := grpcServer.Serve(l); err != nil && err != grpc.ErrServerStopped {
+				log.Printf("talos cloud: grpc serve %s: %v", l.Addr(), err)
+			}
+		}()
+	}
+	log.Printf("talos cloud: gRPC serving (Token) on :443 and :8084")
 
 	// The onboarding page: a plain-HTTP static server, separate from the gRPC
 	// :443 cloud door. Defaults to 127.0.0.1 so it is only reachable over an
