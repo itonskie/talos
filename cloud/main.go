@@ -35,7 +35,41 @@ func main() {
 	dashboardAddr := flag.String("dashboard-addr", "0.0.0.0:8081", "plain-HTTP listen address for the observability dashboard + its /ws WebSocket")
 	dashboardDir := flag.String("dashboard-dir", "dashboard/dist", "directory holding the built dashboard (Vite `dist/`); empty serves only /ws")
 	replyOverride := flag.String("reply-override", "", "diagnostic: if set, reply to every utterance with this exact text and skip the LLM")
+	replayDir := flag.String("replay", "", "offline mode: run every .wav in this directory through the pipeline and print latency + answers, then exit (no robot, no listeners)")
+	trials := flag.Int("trials", 5, "how many times to replay each file in --replay mode")
 	flag.Parse()
+
+	// Build the pipeline dependencies (speech-to-text + LLM) first — they are shared
+	// by both the live server and the offline --replay harness.
+	transcriber, ws, err := buildTranscriber(*whisperBin, *whisperModel, *whisperHost, *whisperPort)
+	if err != nil {
+		log.Fatalf("talos: whisper: %v", err)
+	}
+	defer ws.Stop()
+	if transcriber != nil {
+		log.Printf("talos cloud: speech-to-text enabled (whisper model %s)", *whisperModel)
+	} else {
+		log.Printf("talos cloud: speech-to-text disabled (no whisper model configured)")
+	}
+
+	llm := buildLLM(*llmEndpoint, *llmModel, *llmMaxTokens, *llmTimeout)
+	if llm != nil {
+		log.Printf("talos cloud: LLM replies enabled (%s, model %s)", *llmEndpoint, *llmModel)
+	} else {
+		log.Printf("talos cloud: LLM replies disabled (no endpoint configured)")
+	}
+
+	// --replay: offline measurement. Push recorded WAVs through the identical
+	// pipeline core and exit — no TLS listeners, no robot, no sudo needed.
+	if *replayDir != "" {
+		cs := newChipperServer("", transcriber, llm, nil, *replyOverride)
+		if err := runReplay(context.Background(), cs, *replayDir, *trials); err != nil {
+			log.Fatalf("talos: replay: %v", err)
+		}
+		return
+	}
+
+	// ---- live server path ----
 
 	cert, err := loadKeyPair(*certPath, *keyPath)
 	if err != nil {
@@ -70,34 +104,9 @@ func main() {
 		}
 	}
 
-	// Start the resident whisper-server and keep the model warm for the process
-	// lifetime. Do this before serving so the first utterance isn't slow.
-	ws, err := startWhisperServer(*whisperBin, *whisperModel, *whisperHost, *whisperPort)
-	if err != nil {
-		log.Fatalf("talos: whisper: %v", err)
-	}
-	defer ws.Stop()
-
-	// Note the typed-nil trap: ws is a *whisperServer, and a nil *whisperServer
-	// stuffed into a Transcriber interface is NOT == nil. So only put ws in the
-	// interface when it's genuinely non-nil (a model was configured); otherwise
-	// leave the interface nil so the handler's `if transcriber == nil` works.
-	var transcriber Transcriber
-	if ws != nil {
-		transcriber = ws
-		log.Printf("talos cloud: speech-to-text enabled (whisper model %s)", *whisperModel)
-	} else {
-		log.Printf("talos cloud: speech-to-text disabled (no whisper model configured)")
-	}
-
-	// The LLM that answers questions. Skip it (nil) if no endpoint is configured, so
-	// the voice pipeline still receives + transcribes without a model reachable.
-	var llm LLMClient
-	if *llmEndpoint != "" {
-		llm = newOllamaClient(*llmEndpoint, *llmModel, *llmMaxTokens, *llmTimeout)
-		log.Printf("talos cloud: LLM replies enabled (%s, model %s)", *llmEndpoint, *llmModel)
-		// Warm the model now so the first real question doesn't eat a cold load.
-		// Fire-and-forget in a goroutine so startup isn't blocked if Ollama is slow.
+	// Warm the LLM now so the first real question doesn't eat a cold load.
+	// Fire-and-forget in a goroutine so startup isn't blocked if Ollama is slow.
+	if llm != nil {
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), *llmTimeout)
 			defer cancel()
@@ -107,8 +116,6 @@ func main() {
 				log.Printf("talos cloud: LLM warmed up and resident")
 			}
 		}()
-	} else {
-		log.Printf("talos cloud: LLM replies disabled (no endpoint configured)")
 	}
 
 	// The dashboard hub: one broadcaster goroutine fans each finished-utterance
@@ -165,4 +172,29 @@ func main() {
 	grpcServer.GracefulStop()
 	setupSrv.Shutdown(context.Background())
 	dashSrv.Shutdown(context.Background())
+}
+
+// buildTranscriber starts the resident whisper-server and returns it as a
+// Transcriber, plus the raw *whisperServer so the caller can Stop() it. When no
+// model is configured, startWhisperServer returns a nil *whisperServer; we return a
+// nil Transcriber *interface* in that case (not a typed-nil interface wrapping a nil
+// pointer, which would be != nil and break the handler's `if transcriber == nil`).
+func buildTranscriber(bin, model, host string, port int) (Transcriber, *whisperServer, error) {
+	ws, err := startWhisperServer(bin, model, host, port)
+	if err != nil {
+		return nil, nil, err
+	}
+	if ws == nil {
+		return nil, nil, nil
+	}
+	return ws, ws, nil
+}
+
+// buildLLM returns the Ollama client, or a nil LLMClient when no endpoint is set (so
+// the pipeline still transcribes without a model reachable).
+func buildLLM(endpoint, model string, maxTokens int, timeout time.Duration) LLMClient {
+	if endpoint == "" {
+		return nil
+	}
+	return newOllamaClient(endpoint, model, maxTokens, timeout)
 }

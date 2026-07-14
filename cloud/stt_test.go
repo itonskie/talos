@@ -47,12 +47,25 @@ func TestVoiceSegmentTrimsSilence(t *testing.T) {
 	}
 }
 
-// TestDownsampleTo16kLength: 48 kHz -> 16 kHz is exactly 3:1, so 100 ms of input
-// (4800 samples) becomes 100 ms of output (1600 samples).
-func TestDownsampleTo16kLength(t *testing.T) {
-	out := downsampleTo16k(make([]int16, 4800))
+// TestResampleTo16k: 48 kHz -> 16 kHz is exactly 3:1, so 100 ms of input (4800
+// samples) becomes 100 ms of output (1600 samples); 16 kHz passes through
+// unchanged; a non-multiple rate is rejected rather than silently mangled.
+func TestResampleTo16k(t *testing.T) {
+	out, err := resampleTo16k(make([]int16, 4800), 48000)
+	if err != nil {
+		t.Fatalf("resampleTo16k(48k): %v", err)
+	}
 	if len(out) != 1600 {
 		t.Fatalf("len = %d, want 1600", len(out))
+	}
+
+	pass, err := resampleTo16k(make([]int16, 800), 16000)
+	if err != nil || len(pass) != 800 {
+		t.Fatalf("16k passthrough: len=%d err=%v, want 800 samples, no error", len(pass), err)
+	}
+
+	if _, err := resampleTo16k(make([]int16, 800), 44100); err == nil {
+		t.Fatal("expected an error for 44100 Hz (not a multiple of 16000)")
 	}
 }
 
@@ -91,7 +104,7 @@ func TestTranscribeGatesSilence(t *testing.T) {
 	s := newChipperServer("", ft, nil, nil, "")
 
 	silence := make([]byte, chipperSampleRate*2) // 1 s of 16-bit mono silence
-	got, err := s.transcribe(context.Background(), silence)
+	got, err := s.transcribe(context.Background(), silence, chipperSampleRate)
 	if err != nil {
 		t.Fatalf("transcribe: %v", err)
 	}

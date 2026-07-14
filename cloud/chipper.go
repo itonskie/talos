@@ -122,64 +122,95 @@ func (s *chipperServer) StreamingIntentGraph(stream chipperpb.ChipperGrpc_Stream
 		log.Printf("chipper: saved %s — play it back to verify", path)
 	}
 
-	// Speech-to-text: downsample, trim to the spoken segment with VAD, and run batch
-	// Whisper. An STT error is logged but does not fail the RPC: losing the
-	// transcript shouldn't tear down the voice stream.
-	//
-	// Use a fresh context, NOT stream.Context(): if the robot cancels the RPC (its
-	// own timeout), that cancellation would propagate through exec.CommandContext and
-	// kill whisper-cli mid-transcription. Decoupling lets the round-trip finish.
+	// Run the shared pipeline core (STT + LLM). Use a fresh context, NOT
+	// stream.Context(): if the robot cancels the RPC (its own timeout), that
+	// cancellation would propagate through exec.CommandContext and kill whisper-cli
+	// mid-transcription. Decoupling lets the round-trip finish.
 	pipeCtx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	transcript, err := s.transcribe(pipeCtx, pcm)
-	timer.mark("stt", time.Now())
-	switch {
-	case err != nil:
-		log.Printf("chipper: transcription failed: %v", err)
-		s.emit(deviceID, "", "", "stt_error", err.Error(), timer)
+	res := s.process(pipeCtx, pcm, chipperSampleRate, timer)
+	if res.transcript != "" {
+		log.Printf("chipper: transcript: %q", res.transcript)
+	}
+
+	// Everything short of a ready answer is logged and reported, then the stream
+	// closes cleanly (the robot re-arms). These are the ways an utterance falls
+	// short — a silent drop matters as much as a win, so the dashboard sees each.
+	switch res.stage {
+	case "stt_error":
+		log.Printf("chipper: transcription failed: %v", res.errMsg)
+		s.emit(deviceID, "", "", "stt_error", res.errMsg, timer)
 		return nil
-	case transcript == "":
+	case "no_speech":
 		log.Printf("chipper: no speech detected in utterance (VAD gated it)")
 		s.emit(deviceID, "", "", "no_speech", "", timer)
 		return nil
-	default:
-		log.Printf("chipper: transcript: %q", transcript)
+	case "no_llm":
+		s.emit(deviceID, res.transcript, "", "no_llm", "", timer)
+		return nil
+	case "llm_error":
+		log.Printf("chipper: LLM generation failed: %v", res.errMsg)
+		s.emit(deviceID, res.transcript, "", "llm_error", res.errMsg, timer)
+		return nil
 	}
 
-	// Decide the answer. The reply override (a diagnostic) short-circuits the LLM
-	// with a fixed string, so a robot-side speech problem can be isolated from LLM
-	// latency or a bad answer. Otherwise route the transcript to the LLM.
-	var answer string
-	if s.replyOverride != "" {
-		answer = s.replyOverride
-		timer.mark("llm", time.Now()) // no LLM call; keeps the stage list shape consistent
-	} else {
-		// No LLM configured: we have a transcript but can't answer. Report the
-		// transcript so the dashboard still shows what was heard, then close cleanly.
-		if s.llm == nil {
-			s.emit(deviceID, transcript, "", "no_llm", "", timer)
-			return nil
-		}
-		var err error
-		answer, err = s.llm.Generate(pipeCtx, buildPrompt(transcript))
-		timer.mark("llm", time.Now())
-		if err != nil {
-			log.Printf("chipper: LLM generation failed: %v", err)
-			s.emit(deviceID, transcript, "", "llm_error", err.Error(), timer)
-			return nil // don't tear down the stream over an LLM hiccup
-		}
-	}
-	log.Printf("chipper: answer: %q", answer)
-
-	if err := replyWithAnswer(stream, transcript, answer, deviceID); err != nil {
+	// stage == "reply": we have an answer to speak. Deliver it on the stream.
+	log.Printf("chipper: answer: %q", res.answer)
+	if err := replyWithAnswer(stream, res.transcript, res.answer, deviceID); err != nil {
 		log.Printf("chipper: sending reply failed: %v", err)
-		s.emit(deviceID, transcript, answer, "send_error", err.Error(), timer)
+		s.emit(deviceID, res.transcript, res.answer, "send_error", err.Error(), timer)
 		return err
 	}
 	timer.mark("send", time.Now())
 	log.Printf("chipper: spoke answer to device=%q [%s]", deviceID, timer.summary())
-	s.emit(deviceID, transcript, answer, "reply", "", timer)
+	s.emit(deviceID, res.transcript, res.answer, "reply", "", timer)
 	return nil
+}
+
+// processResult is what the shared pipeline core produces: the transcript, the
+// answer to deliver (empty unless stage == "reply"), and how far it got. The caller
+// delivers the answer — the live path sends it on the gRPC stream, the --replay
+// harness just prints it — so this core has no transport in it.
+type processResult struct {
+	transcript string
+	answer     string
+	stage      string // "reply", "no_speech", "stt_error", "no_llm", "llm_error"
+	errMsg     string // failure detail, "" unless a *_error stage
+}
+
+// process is the pipeline core shared by the live robot path and the --replay
+// harness: decoded PCM at sampleRate in, an answer (or a reason it fell short) out.
+// It marks the "stt" and (on a good transcript) "llm" stages on timer, but sends
+// nothing anywhere — delivery is the caller's job. Keeping it transport-free is what
+// lets the offline harness push recorded audio through the identical code path.
+func (s *chipperServer) process(ctx context.Context, pcm []byte, sampleRate int, timer *stageTimer) processResult {
+	transcript, err := s.transcribe(ctx, pcm, sampleRate)
+	timer.mark("stt", time.Now())
+	if err != nil {
+		return processResult{stage: "stt_error", errMsg: err.Error()}
+	}
+	if transcript == "" {
+		return processResult{stage: "no_speech"}
+	}
+
+	// The reply override (a diagnostic) short-circuits the LLM with a fixed string,
+	// so a robot-side speech problem can be isolated from LLM latency or a bad answer.
+	if s.replyOverride != "" {
+		timer.mark("llm", time.Now()) // no LLM call; keeps the stage list shape consistent
+		return processResult{transcript: transcript, answer: s.replyOverride, stage: "reply"}
+	}
+
+	// A transcript but no LLM configured: report what was heard, no answer.
+	if s.llm == nil {
+		return processResult{transcript: transcript, stage: "no_llm"}
+	}
+
+	answer, err := s.llm.Generate(ctx, buildPrompt(transcript))
+	timer.mark("llm", time.Now())
+	if err != nil {
+		return processResult{transcript: transcript, stage: "llm_error", errMsg: err.Error()}
+	}
+	return processResult{transcript: transcript, answer: answer, stage: "reply"}
 }
 
 // replyWithAnswer sends exactly one is_final IntentGraphResponse carrying the LLM's

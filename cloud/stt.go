@@ -39,16 +39,23 @@ type Transcriber interface {
 	Transcribe(ctx context.Context, pcm16k []int16) (string, error)
 }
 
-// transcribe runs the speech-to-text pipeline on one utterance of decoded 48 kHz
-// PCM: downsample to 16 kHz, trim to the spoken segment with VAD, then hand that to
-// the Transcriber. Returns ("", nil) when STT is disabled or VAD finds no speech —
-// silence must not reach Whisper, which hallucinates words onto it.
-func (s *chipperServer) transcribe(ctx context.Context, pcm48k []byte) (string, error) {
+// transcribe runs the speech-to-text pipeline on one utterance of decoded PCM at
+// sampleRate: resample to 16 kHz, trim to the spoken segment with VAD, then hand
+// that to the Transcriber. Returns ("", nil) when STT is disabled or VAD finds no
+// speech — silence must not reach Whisper, which hallucinates words onto it.
+//
+// sampleRate is passed in (not assumed) so the same pipeline serves the live robot
+// path (48 kHz from the Opus decoder) and the offline --replay harness (whatever
+// rate the recorded WAV is).
+func (s *chipperServer) transcribe(ctx context.Context, pcm []byte, sampleRate int) (string, error) {
 	if s.transcriber == nil {
 		return "", nil // STT disabled (no model configured)
 	}
-	samples := bytesToPCM16(pcm48k)
-	down := downsampleTo16k(samples)
+	samples := bytesToPCM16(pcm)
+	down, err := resampleTo16k(samples, sampleRate)
+	if err != nil {
+		return "", err
+	}
 
 	start, end, hasSpeech := voiceSegment(down)
 	if !hasSpeech {
@@ -115,22 +122,34 @@ func frameIsSpeech(frame []int16) bool {
 // speech. 700 sits comfortably above typical room tone and below spoken words.
 const vadRMSThreshold = 700
 
-// downsampleTo16k converts 48 kHz mono PCM (what libopusfile gives us) to 16 kHz by
-// averaging each group of 3 input samples into one output sample. Averaging is a
-// cheap box low-pass filter: it attenuates the high frequencies that would
-// otherwise alias — fold back as hiss — when the rate drops 3:1. Plain "keep every
-// 3rd sample" decimation skips that filter and adds noise VAD and Whisper dislike.
-func downsampleTo16k(pcm48k []int16) []int16 {
-	const ratio = chipperSampleRate / whisperSampleRate // 48000 / 16000 = 3
-	out := make([]int16, 0, len(pcm48k)/ratio)
-	for i := 0; i+ratio <= len(pcm48k); i += ratio {
-		sum := 0
-		for j := 0; j < ratio; j++ {
-			sum += int(pcm48k[i+j])
-		}
-		out = append(out, int16(sum/ratio))
+// resampleTo16k converts mono PCM at sampleRate down to the 16 kHz Whisper wants,
+// by averaging each group of (sampleRate/16000) input samples into one output
+// sample. Averaging is a cheap box low-pass filter: it attenuates the high
+// frequencies that would otherwise alias — fold back as hiss — when the rate drops.
+// Plain "keep every Nth sample" decimation skips that filter and adds noise VAD and
+// Whisper dislike.
+//
+// It only handles rates that are a whole multiple of 16 kHz (16k passthrough, 32k,
+// 48k) — enough for the robot (48k) and typical recordings. A rate like 44.1 kHz
+// isn't an integer multiple and needs real interpolation we don't do; we error
+// rather than silently mangle it.
+func resampleTo16k(pcm []int16, sampleRate int) ([]int16, error) {
+	if sampleRate == whisperSampleRate {
+		return pcm, nil // already 16 kHz, nothing to do
 	}
-	return out
+	if sampleRate <= 0 || sampleRate%whisperSampleRate != 0 {
+		return nil, fmt.Errorf("unsupported sample rate %d Hz: need 16000 or a multiple of it (32000, 48000); re-export the audio as 16-bit mono at one of those rates", sampleRate)
+	}
+	factor := sampleRate / whisperSampleRate
+	out := make([]int16, 0, len(pcm)/factor)
+	for i := 0; i+factor <= len(pcm); i += factor {
+		sum := 0
+		for j := 0; j < factor; j++ {
+			sum += int(pcm[i+j])
+		}
+		out = append(out, int16(sum/factor))
+	}
+	return out, nil
 }
 
 // bytesToPCM16 reinterprets a little-endian 16-bit PCM byte buffer as int16

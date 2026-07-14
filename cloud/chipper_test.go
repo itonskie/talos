@@ -2,17 +2,86 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"io"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	chipperpb "github.com/digital-dream-labs/api/go/chipperpb"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
+
+// fakeLLM is a canned language model for exercising the pipeline core without a
+// network. It returns a fixed answer (or error) for any prompt.
+type fakeLLM struct {
+	answer string
+	err    error
+}
+
+func (f fakeLLM) Generate(ctx context.Context, prompt string) (string, error) {
+	return f.answer, f.err
+}
+
+// loudPCMBytes builds `frames` VAD-frames of a loud alternating waveform as 16-bit
+// little-endian bytes — audio that VAD reads as speech, so it reaches the
+// transcriber instead of being gated as silence.
+func loudPCMBytes(frames int) []byte {
+	s := make([]int16, frames*vadFrame)
+	for i := range s {
+		if i%2 == 0 {
+			s[i] = 6000
+		} else {
+			s[i] = -6000
+		}
+	}
+	return pcm16ToBytes(s)
+}
+
+// TestProcessProducesAnswer: the shared pipeline core turns speech into a transcript
+// (via the transcriber) and an answer (via the LLM), reporting stage "reply".
+func TestProcessProducesAnswer(t *testing.T) {
+	cs := newChipperServer("", &fakeTranscriber{ret: "how tall is the eiffel tower"},
+		fakeLLM{answer: "About 330 metres."}, nil, "")
+
+	res := cs.process(context.Background(), loudPCMBytes(20), whisperSampleRate, newStageTimer(time.Now()))
+	if res.stage != "reply" {
+		t.Fatalf("stage = %q, want reply (err=%q)", res.stage, res.errMsg)
+	}
+	if res.transcript != "how tall is the eiffel tower" {
+		t.Errorf("transcript = %q", res.transcript)
+	}
+	if res.answer != "About 330 metres." {
+		t.Errorf("answer = %q, want the LLM answer", res.answer)
+	}
+}
+
+// TestProcessNoSpeech: silence is gated by VAD and never reaches the LLM — stage
+// "no_speech", no answer.
+func TestProcessNoSpeech(t *testing.T) {
+	cs := newChipperServer("", &fakeTranscriber{ret: "phantom"}, fakeLLM{answer: "x"}, nil, "")
+
+	silence := make([]byte, whisperSampleRate*2) // 1 s of 16 kHz mono silence
+	res := cs.process(context.Background(), silence, whisperSampleRate, newStageTimer(time.Now()))
+	if res.stage != "no_speech" {
+		t.Fatalf("stage = %q, want no_speech", res.stage)
+	}
+}
+
+// TestProcessReplyOverride: the diagnostic override answers with a fixed string and
+// skips the LLM entirely (here the LLM is nil, yet we still get an answer).
+func TestProcessReplyOverride(t *testing.T) {
+	cs := newChipperServer("", &fakeTranscriber{ret: "anything"}, nil, nil, "Hello.")
+
+	res := cs.process(context.Background(), loudPCMBytes(20), whisperSampleRate, newStageTimer(time.Now()))
+	if res.stage != "reply" || res.answer != "Hello." {
+		t.Fatalf("stage=%q answer=%q, want reply/\"Hello.\"", res.stage, res.answer)
+	}
+}
 
 // fakeIntentGraphStream stands in for the real gRPC bidirectional stream so we can
 // unit-test receiveAudio without a network. It replays a fixed list of requests
