@@ -5,7 +5,7 @@ BINARY := talos
 MODEL  := models/ggml-large-v3-turbo.bin
 MODEL_URL := https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo.bin
 
-.PHONY: help build test vet run model clean
+.PHONY: help build test vet run run-hello model clean dash-install dash-dev dash-test dash-build
 
 help: ## Show this help
 	@grep -E '^[a-z-]+:.*?## ' $(MAKEFILE_LIST) | \
@@ -25,9 +25,28 @@ run: build ## Build then run the server live (binds :443, needs sudo for the rob
 	@# Homebrew's /opt/homebrew/bin and root wouldn't find it otherwise.
 	sudo ./$(BINARY) --whisper-bin $(shell which whisper-server)
 
+# Diagnostic run: reply to every question with a fixed string (no AI), so robot
+# speech can be tested apart from AI latency/quality. Override the text with REPLY,
+# e.g. make run-hello REPLY="This is a long sentence to see if Vector cuts it off."
+REPLY ?= Hello.
+run-hello: build ## Reply to every question with $(REPLY) (default "Hello."); pass REPLY="..." to change it
+	sudo ./$(BINARY) --whisper-bin $(shell which whisper-server) --reply-override "$(REPLY)"
+
 model: ## Download the whisper model if missing (large-v3-turbo, ~1.5GB)
 	@test -f $(MODEL) || ( mkdir -p models && curl -L -o $(MODEL) $(MODEL_URL) )
 	@echo "model ready: $(MODEL)"
 
 clean: ## Remove the built binary
 	rm -f $(BINARY)
+
+dash-install: ## Install the dashboard's node dependencies
+	cd dashboard && npm install
+
+dash-dev: ## Run the dashboard dev server (hot reload) on :5173, proxying /ws to :8081
+	cd dashboard && npm run dev
+
+dash-test: ## Run the dashboard unit tests (vitest)
+	cd dashboard && npm test
+
+dash-build: ## Build the dashboard to dashboard/dist (served by the Go server in prod)
+	cd dashboard && npm run build

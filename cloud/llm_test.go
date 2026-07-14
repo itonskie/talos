@@ -28,7 +28,7 @@ func TestOllamaGenerate(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := newOllamaClient(srv.URL, "gpt-oss:20b", 5*time.Second)
+	c := newOllamaClient(srv.URL, "gpt-oss:20b", 0, 5*time.Second)
 	answer, err := c.Generate(context.Background(), "What is Vector?")
 	if err != nil {
 		t.Fatalf("Generate: %v", err)
@@ -55,7 +55,7 @@ func TestOllamaGenerateHTTPError(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := newOllamaClient(srv.URL, "missing-model", 5*time.Second)
+	c := newOllamaClient(srv.URL, "missing-model", 0, 5*time.Second)
 	if _, err := c.Generate(context.Background(), "hi"); err == nil {
 		t.Fatal("expected an error on HTTP 404, got nil")
 	}

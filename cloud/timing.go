@@ -48,6 +48,22 @@ func (t *stageTimer) total() time.Duration {
 	return sum
 }
 
+// stagesMillis renders the per-stage durations as a name->milliseconds map, the
+// shape the dashboard event carries. Stages that never ran are simply absent (the
+// pipeline stopped early), so the dashboard never sees a fake 0.
+func (t *stageTimer) stagesMillis() map[string]int64 {
+	out := make(map[string]int64, len(t.marks))
+	for _, m := range t.marks {
+		out[m.name] = m.dur.Milliseconds()
+	}
+	return out
+}
+
+// totalMillis is total() in whole milliseconds — the headline latency number.
+func (t *stageTimer) totalMillis() int64 {
+	return t.total().Milliseconds()
+}
+
 // summary renders the per-stage breakdown for a log line, e.g.
 // "decode=12ms stt=340ms llm=1.2s send=1ms total=1.55s".
 func (t *stageTimer) summary() string {

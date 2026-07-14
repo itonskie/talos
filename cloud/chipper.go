@@ -37,10 +37,12 @@ const chipperSampleRate = 48000
 type chipperServer struct {
 	chipperpb.UnimplementedChipperGrpcServer
 
-	audioDir    string      // where received utterances are written as .wav ("" = don't save)
-	seq         int         // counter so successive utterances get distinct filenames
-	transcriber Transcriber // speech-to-text backend (nil = STT disabled, e.g. before the model is downloaded)
-	llm         LLMClient   // language model that turns the transcript into a spoken answer (nil = don't reply)
+	audioDir      string      // where received utterances are written as .wav ("" = don't save)
+	seq           int         // counter so successive utterances get distinct filenames
+	transcriber   Transcriber // speech-to-text backend (nil = STT disabled, e.g. before the model is downloaded)
+	llm           LLMClient   // language model that turns the transcript into a spoken answer (nil = don't reply)
+	hub           *hub        // fans finished-utterance events to the dashboard (nil = no dashboard)
+	replyOverride string      // diagnostic: if set, reply with this exact text and skip the LLM
 }
 
 // newChipperServer builds the voice service. audioDir is created if missing; ""
@@ -48,13 +50,33 @@ type chipperServer struct {
 // speech-to-text backend; nil disables transcription (the pipeline still receives,
 // decodes, and saves audio). llm turns the transcript into a spoken answer; nil
 // disables the reply (used before an LLM endpoint is configured, and by tests).
-func newChipperServer(audioDir string, tr Transcriber, llm LLMClient) *chipperServer {
+func newChipperServer(audioDir string, tr Transcriber, llm LLMClient, h *hub, replyOverride string) *chipperServer {
 	if audioDir != "" {
 		if err := os.MkdirAll(audioDir, 0o755); err != nil {
 			log.Printf("chipper: could not create audio dir %s: %v", audioDir, err)
 		}
 	}
-	return &chipperServer{audioDir: audioDir, transcriber: tr, llm: llm}
+	return &chipperServer{audioDir: audioDir, transcriber: tr, llm: llm, hub: h, replyOverride: replyOverride}
+}
+
+// emit publishes one finished-utterance event to the dashboard hub, if a hub is
+// wired. stage names how far the pipeline got ("reply", "no_speech", "stt_error",
+// "llm_error"); errMsg is a human-readable failure reason ("" on success). Called
+// at every exit path of StreamingIntentGraph so the dashboard sees drops as clearly
+// as successes — a silent drop is a reliability failure the ticket measures.
+func (s *chipperServer) emit(deviceID, transcript, answer, stage, errMsg string, timer *stageTimer) {
+	if s.hub == nil {
+		return
+	}
+	s.hub.publish(VoiceEvent{
+		DeviceID:    deviceID,
+		Transcript:  transcript,
+		Answer:      answer,
+		Stages:      timer.stagesMillis(),
+		TotalMillis: timer.totalMillis(),
+		Stage:       stage,
+		Err:         errMsg,
+	}, time.Now())
 }
 
 // StreamingIntentGraph handles one voice utterance end to end: receive the audio off
@@ -114,33 +136,49 @@ func (s *chipperServer) StreamingIntentGraph(stream chipperpb.ChipperGrpc_Stream
 	switch {
 	case err != nil:
 		log.Printf("chipper: transcription failed: %v", err)
+		s.emit(deviceID, "", "", "stt_error", err.Error(), timer)
+		return nil
 	case transcript == "":
 		log.Printf("chipper: no speech detected in utterance (VAD gated it)")
+		s.emit(deviceID, "", "", "no_speech", "", timer)
+		return nil
 	default:
 		log.Printf("chipper: transcript: %q", transcript)
 	}
 
-	// Nothing to answer if we got no transcript, or if no LLM is configured. Close
-	// the stream cleanly; the robot re-arms.
-	if transcript == "" || s.llm == nil {
-		return nil
-	}
-
-	// Route the transcript to the LLM and speak its answer back.
-	answer, err := s.llm.Generate(pipeCtx, buildPrompt(transcript))
-	timer.mark("llm", time.Now())
-	if err != nil {
-		log.Printf("chipper: LLM generation failed: %v", err)
-		return nil // don't tear down the stream over an LLM hiccup
+	// Decide the answer. The reply override (a diagnostic) short-circuits the LLM
+	// with a fixed string, so a robot-side speech problem can be isolated from LLM
+	// latency or a bad answer. Otherwise route the transcript to the LLM.
+	var answer string
+	if s.replyOverride != "" {
+		answer = s.replyOverride
+		timer.mark("llm", time.Now()) // no LLM call; keeps the stage list shape consistent
+	} else {
+		// No LLM configured: we have a transcript but can't answer. Report the
+		// transcript so the dashboard still shows what was heard, then close cleanly.
+		if s.llm == nil {
+			s.emit(deviceID, transcript, "", "no_llm", "", timer)
+			return nil
+		}
+		var err error
+		answer, err = s.llm.Generate(pipeCtx, buildPrompt(transcript))
+		timer.mark("llm", time.Now())
+		if err != nil {
+			log.Printf("chipper: LLM generation failed: %v", err)
+			s.emit(deviceID, transcript, "", "llm_error", err.Error(), timer)
+			return nil // don't tear down the stream over an LLM hiccup
+		}
 	}
 	log.Printf("chipper: answer: %q", answer)
 
 	if err := replyWithAnswer(stream, transcript, answer, deviceID); err != nil {
 		log.Printf("chipper: sending reply failed: %v", err)
+		s.emit(deviceID, transcript, answer, "send_error", err.Error(), timer)
 		return err
 	}
 	timer.mark("send", time.Now())
 	log.Printf("chipper: spoke answer to device=%q [%s]", deviceID, timer.summary())
+	s.emit(deviceID, transcript, answer, "reply", "", timer)
 	return nil
 }
 

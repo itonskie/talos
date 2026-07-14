@@ -88,7 +88,7 @@ func (f *fakeTranscriber) Transcribe(ctx context.Context, pcm16k []int16) (strin
 // silence" property.
 func TestTranscribeGatesSilence(t *testing.T) {
 	ft := &fakeTranscriber{ret: "phantom"}
-	s := newChipperServer("", ft, nil)
+	s := newChipperServer("", ft, nil, nil, "")
 
 	silence := make([]byte, chipperSampleRate*2) // 1 s of 16-bit mono silence
 	got, err := s.transcribe(context.Background(), silence)

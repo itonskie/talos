@@ -1,0 +1,58 @@
+:root {
+  --bg: #0d1117;
+  --panel: #161b22;
+  --border: #30363d;
+  --text: #e6edf3;
+  --muted: #8b949e;
+  --ok: #3fb950;
+  --warn: #d29922;
+  --err: #f85149;
+  --accent: #58a6ff;
+  font-family: ui-sans-serif, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+}
+
+.app { max-width: 960px; margin: 0 auto; padding: 24px; }
+
+header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 24px;
+}
+header h1 { font-size: 20px; margin: 0; letter-spacing: 0.3px; }
+
+.dot { font-size: 13px; padding: 3px 10px; border-radius: 999px; }
+.dot.ok { color: var(--ok); background: rgba(63, 185, 80, 0.12); }
+.dot.down { color: var(--warn); background: rgba(210, 153, 34, 0.12); }
+
+.metrics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 20px; }
+.metric { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
+.metric-value { font-size: 30px; font-weight: 600; color: var(--accent); }
+.metric-label { font-size: 13px; margin-top: 4px; }
+.metric-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+
+.transcript { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 20px; margin-bottom: 20px; }
+.heard { font-size: 22px; }
+.heard.listening { color: var(--muted); font-style: italic; }
+.answer { color: var(--accent); margin-top: 8px; font-size: 16px; }
+.meta { display: flex; gap: 12px; align-items: center; margin-top: 12px; font-size: 13px; color: var(--muted); }
+.err { color: var(--err); }
+
+.log h2 { font-size: 14px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.5px; }
+table { width: 100%; border-collapse: collapse; font-size: 14px; }
+th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+th { color: var(--muted); font-weight: 500; }
+td em { color: var(--muted); }
+
+.badge { font-size: 12px; padding: 2px 8px; border-radius: 6px; background: rgba(139, 148, 158, 0.15); color: var(--muted); }
+.badge.reply { color: var(--ok); background: rgba(63, 185, 80, 0.12); }
+.badge.no_speech { color: var(--warn); background: rgba(210, 153, 34, 0.12); }
+.badge.stt_error, .badge.llm_error, .badge.send_error { color: var(--err); background: rgba(248, 81, 73, 0.12); }

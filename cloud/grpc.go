@@ -18,10 +18,10 @@ import (
 // No TLS credentials are attached: the listener we hand to Serve() is already a
 // tls.Listener, so gRPC treats each connection as a plain net.Conn carrying
 // HTTP/2. This is the "TLS on the outside, gRPC on the inside" split.
-func newGRPCServer(jdocsPath, audioDir string, tr Transcriber, llm LLMClient) *grpc.Server {
+func newGRPCServer(jdocsPath, audioDir string, tr Transcriber, llm LLMClient, h *hub, replyOverride string) *grpc.Server {
 	s := grpc.NewServer()
 	tokenpb.RegisterTokenServer(s, newTokenServer())
 	jdocspb.RegisterJdocsServer(s, newJdocsServer(jdocsPath))
-	chipperpb.RegisterChipperGrpcServer(s, newChipperServer(audioDir, tr, llm))
+	chipperpb.RegisterChipperGrpcServer(s, newChipperServer(audioDir, tr, llm, h, replyOverride))
 	return s
 }

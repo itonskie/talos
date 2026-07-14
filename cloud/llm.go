@@ -24,19 +24,24 @@ type LLMClient interface {
 // on port 11434. We use the non-streaming form (one request, one JSON response),
 // which matches the robot's "one final answer" model exactly.
 type ollamaClient struct {
-	endpoint string       // base URL, e.g. "http://192.168.1.144:11434"
-	model    string       // model tag, e.g. "gpt-oss:20b"
-	http     *http.Client // reused across calls; carries the timeout
+	endpoint  string       // base URL, e.g. "http://192.168.1.144:11434"
+	model     string       // model tag, e.g. "gpt-oss:20b"
+	maxTokens int          // cap on answer length (num_predict); 0 = no cap
+	http      *http.Client // reused across calls; carries the timeout
 }
 
 // newOllamaClient builds a client pointed at endpoint (base URL, no trailing path)
 // using the named model. timeout caps a single generate call so a wedged model can't
-// hang the voice stream forever.
-func newOllamaClient(endpoint, model string, timeout time.Duration) *ollamaClient {
+// hang the voice stream forever. maxTokens caps how many tokens the model generates
+// (0 = uncapped): the robot cuts off a spoken reply that arrives too late, and
+// generation time scales with length, so a tight cap keeps the answer inside the
+// robot's response window.
+func newOllamaClient(endpoint, model string, maxTokens int, timeout time.Duration) *ollamaClient {
 	return &ollamaClient{
-		endpoint: strings.TrimRight(endpoint, "/"),
-		model:    model,
-		http:     &http.Client{Timeout: timeout},
+		endpoint:  strings.TrimRight(endpoint, "/"),
+		model:     model,
+		maxTokens: maxTokens,
+		http:      &http.Client{Timeout: timeout},
 	}
 }
 
@@ -49,10 +54,18 @@ const ollamaKeepAlive = "30m"
 // Ollama buffer the whole answer and return it in one response instead of streaming
 // tokens — simpler, and the robot can't speak partial words anyway.
 type ollamaGenerateRequest struct {
-	Model     string `json:"model"`
-	Prompt    string `json:"prompt"`
-	Stream    bool   `json:"stream"`
-	KeepAlive string `json:"keep_alive,omitempty"`
+	Model     string         `json:"model"`
+	Prompt    string         `json:"prompt"`
+	Stream    bool           `json:"stream"`
+	KeepAlive string         `json:"keep_alive,omitempty"`
+	Options   *ollamaOptions `json:"options,omitempty"`
+}
+
+// ollamaOptions carries per-call generation settings. NumPredict caps the number
+// of tokens generated — the main latency lever for a short spoken answer. omitempty
+// on the struct pointer means we send no "options" at all when uncapped.
+type ollamaOptions struct {
+	NumPredict int `json:"num_predict,omitempty"`
 }
 
 // ollamaGenerateResponse is the JSON Ollama returns for a non-streaming generate.
@@ -65,11 +78,16 @@ type ollamaGenerateResponse struct {
 
 // Generate POSTs the prompt to Ollama and returns the model's answer text.
 func (c *ollamaClient) Generate(ctx context.Context, prompt string) (string, error) {
+	var opts *ollamaOptions
+	if c.maxTokens > 0 {
+		opts = &ollamaOptions{NumPredict: c.maxTokens}
+	}
 	body, err := json.Marshal(ollamaGenerateRequest{
 		Model:     c.model,
 		Prompt:    prompt,
 		Stream:    false,
 		KeepAlive: ollamaKeepAlive,
+		Options:   opts,
 	})
 	if err != nil {
 		return "", fmt.Errorf("marshal ollama request: %w", err)

@@ -31,6 +31,10 @@ func main() {
 	llmEndpoint := flag.String("llm-endpoint", "http://192.168.1.144:11434", "base URL of the Ollama server that answers questions (\"\" = disable LLM replies)")
 	llmModel := flag.String("llm-model", "llama3.2:3b", "Ollama model tag used to answer questions (small non-reasoning models answer fast enough to beat the robot's stream timeout; gpt-oss:20b reasons for ~12s and times out)")
 	llmTimeout := flag.Duration("llm-timeout", 60*time.Second, "max time for one LLM answer before giving up")
+	llmMaxTokens := flag.Int("llm-max-tokens", 64, "cap on answer length in tokens (0 = uncapped); tight so the reply lands inside the robot's response window")
+	dashboardAddr := flag.String("dashboard-addr", "0.0.0.0:8081", "plain-HTTP listen address for the observability dashboard + its /ws WebSocket")
+	dashboardDir := flag.String("dashboard-dir", "dashboard/dist", "directory holding the built dashboard (Vite `dist/`); empty serves only /ws")
+	replyOverride := flag.String("reply-override", "", "diagnostic: if set, reply to every utterance with this exact text and skip the LLM")
 	flag.Parse()
 
 	cert, err := loadKeyPair(*certPath, *keyPath)
@@ -90,7 +94,7 @@ func main() {
 	// the voice pipeline still receives + transcribes without a model reachable.
 	var llm LLMClient
 	if *llmEndpoint != "" {
-		llm = newOllamaClient(*llmEndpoint, *llmModel, *llmTimeout)
+		llm = newOllamaClient(*llmEndpoint, *llmModel, *llmMaxTokens, *llmTimeout)
 		log.Printf("talos cloud: LLM replies enabled (%s, model %s)", *llmEndpoint, *llmModel)
 		// Warm the model now so the first real question doesn't eat a cold load.
 		// Fire-and-forget in a goroutine so startup isn't blocked if Ollama is slow.
@@ -107,7 +111,16 @@ func main() {
 		log.Printf("talos cloud: LLM replies disabled (no endpoint configured)")
 	}
 
-	grpcServer := newGRPCServer(*jdocsFile, *audioDir, transcriber, llm)
+	// The dashboard hub: one broadcaster goroutine fans each finished-utterance
+	// event out to every connected browser. Start it before serving so the voice
+	// handler always has somewhere to publish.
+	dashHub := newHub()
+	go dashHub.run()
+
+	if *replyOverride != "" {
+		log.Printf("talos cloud: reply-override active — every answer will be %q (LLM bypassed)", *replyOverride)
+	}
+	grpcServer := newGRPCServer(*jdocsFile, *audioDir, transcriber, llm, dashHub, *replyOverride)
 	// One gRPC server can accept from several listeners; serve both ports.
 	for _, l := range []net.Listener{ln, ln2} {
 		l := l
@@ -133,6 +146,17 @@ func main() {
 	}()
 	log.Printf("talos cloud: /setup page on http://%s/setup/", *setupAddr)
 
+	// The observability dashboard: the built React app + its /ws WebSocket, on its
+	// own plain-HTTP port. Bound to 0.0.0.0 (unlike /setup's localhost) so you can
+	// open it from another machine on the LAN while the robot talks to Talos.
+	dashSrv := &http.Server{Addr: *dashboardAddr, Handler: newDashboardHandler(dashHub, *dashboardDir)}
+	go func() {
+		if err := dashSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			log.Printf("talos cloud: dashboard serve: %v", err)
+		}
+	}()
+	log.Printf("talos cloud: dashboard on http://%s/ (ws at /ws)", *dashboardAddr)
+
 	// Block until Ctrl-C / SIGTERM, then the deferred cleanups run.
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
@@ -140,4 +164,5 @@ func main() {
 	log.Println("talos cloud: shutting down")
 	grpcServer.GracefulStop()
 	setupSrv.Shutdown(context.Background())
+	dashSrv.Shutdown(context.Background())
 }
