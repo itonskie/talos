@@ -23,6 +23,10 @@ func main() {
 	setupDir := flag.String("setup-dir", "setup", "directory holding the /setup static page")
 	jdocsFile := flag.String("jdocs-file", "jdocs.json", "file the jdocs document store persists to (so settings survive restarts)")
 	audioDir := flag.String("audio-dir", "audio", "directory where received voice utterances are saved as .wav (\"\" = don't save)")
+	whisperBin := flag.String("whisper-bin", "whisper-server", "path to the whisper.cpp HTTP server (Homebrew installs it as whisper-server)")
+	whisperModel := flag.String("whisper-model", "models/ggml-large-v3-turbo.bin", "path to a ggml whisper model (\"\" = disable transcription)")
+	whisperHost := flag.String("whisper-host", "127.0.0.1", "host the resident whisper-server binds to")
+	whisperPort := flag.Int("whisper-port", 8090, "port for the resident whisper-server (kept off :8080, which the /setup page uses)")
 	flag.Parse()
 
 	cert, err := loadKeyPair(*certPath, *keyPath)
@@ -58,7 +62,27 @@ func main() {
 		}
 	}
 
-	grpcServer := newGRPCServer(*jdocsFile, *audioDir)
+	// Start the resident whisper-server and keep the model warm for the process
+	// lifetime. Do this before serving so the first utterance isn't slow.
+	ws, err := startWhisperServer(*whisperBin, *whisperModel, *whisperHost, *whisperPort)
+	if err != nil {
+		log.Fatalf("talos: whisper: %v", err)
+	}
+	defer ws.Stop()
+
+	// Note the typed-nil trap: ws is a *whisperServer, and a nil *whisperServer
+	// stuffed into a Transcriber interface is NOT == nil. So only put ws in the
+	// interface when it's genuinely non-nil (a model was configured); otherwise
+	// leave the interface nil so the handler's `if transcriber == nil` works.
+	var transcriber Transcriber
+	if ws != nil {
+		transcriber = ws
+		log.Printf("talos cloud: speech-to-text enabled (whisper model %s)", *whisperModel)
+	} else {
+		log.Printf("talos cloud: speech-to-text disabled (no whisper model configured)")
+	}
+
+	grpcServer := newGRPCServer(*jdocsFile, *audioDir, transcriber)
 	// One gRPC server can accept from several listeners; serve both ports.
 	for _, l := range []net.Listener{ln, ln2} {
 		l := l

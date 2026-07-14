@@ -64,6 +64,12 @@ baseline/results.json
 # Captured voice utterances (recordings of the user — never commit)
 cloud/audio/
 
+# Whisper model weights (multi-GB, downloaded via `make model` — never commit)
+cloud/models/
+
+# Jdocs runtime state (per-robot document store, regenerated at runtime)
+cloud/jdocs.json
+
 # Onboarding page exceptions: these paths match the generic vendor/ (Go) and
 # env/ (Python venv) rules above, but here they are intentional vendored assets
 # (the RTS engine source + LICENSE) and the page's endpoint config — keep them.

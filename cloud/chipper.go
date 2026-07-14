@@ -10,6 +10,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"time"
 
 	chipperpb "github.com/digital-dream-labs/api/go/chipperpb"
 	"google.golang.org/grpc/codes"
@@ -36,19 +37,22 @@ const chipperSampleRate = 48000
 type chipperServer struct {
 	chipperpb.UnimplementedChipperGrpcServer
 
-	audioDir string // where received utterances are written as .wav ("" = don't save)
-	seq      int    // counter so successive utterances get distinct filenames
+	audioDir    string      // where received utterances are written as .wav ("" = don't save)
+	seq         int         // counter so successive utterances get distinct filenames
+	transcriber Transcriber // speech-to-text backend (nil = STT disabled, e.g. before the model is downloaded)
 }
 
 // newChipperServer builds the voice service. audioDir is created if missing; ""
-// disables saving (used by tests that only exercise decode logic).
-func newChipperServer(audioDir string) *chipperServer {
+// disables saving (used by tests that only exercise decode logic). tr is the
+// speech-to-text backend; nil disables transcription (the pipeline still receives,
+// decodes, and saves audio).
+func newChipperServer(audioDir string, tr Transcriber) *chipperServer {
 	if audioDir != "" {
 		if err := os.MkdirAll(audioDir, 0o755); err != nil {
 			log.Printf("chipper: could not create audio dir %s: %v", audioDir, err)
 		}
 	}
-	return &chipperServer{audioDir: audioDir}
+	return &chipperServer{audioDir: audioDir, transcriber: tr}
 }
 
 // StreamingIntentGraph handles one voice utterance end to end: receive the audio
@@ -88,8 +92,30 @@ func (s *chipperServer) StreamingIntentGraph(stream chipperpb.ChipperGrpc_Stream
 		log.Printf("chipper: saved %s — play it back to verify", path)
 	}
 
+	// Speech-to-text: downsample, trim to the spoken segment with VAD, and run
+	// batch Whisper. We only log the transcript this ticket — no intent/LLM reply
+	// yet. An STT error is logged but does not fail the RPC: losing the transcript
+	// shouldn't tear down the voice stream.
+	//
+	// Use a fresh context, NOT stream.Context(): the robot cancels the RPC a few
+	// seconds after end-of-speech (its own timeout, since we don't send an intent
+	// result back yet). That cancellation would propagate through
+	// exec.CommandContext and kill whisper-cli mid-transcription. Decoupling lets
+	// transcription finish regardless of what the robot does with the stream.
+	sttCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	transcript, err := s.transcribe(sttCtx, pcm)
+	switch {
+	case err != nil:
+		log.Printf("chipper: transcription failed: %v", err)
+	case transcript == "":
+		log.Printf("chipper: no speech detected in utterance (VAD gated it)")
+	default:
+		log.Printf("chipper: transcript: %q", transcript)
+	}
+
 	// No meaningful reply this ticket (see the type doc). Closing the stream is
-	// enough to prove receive + decode work.
+	// enough to prove receive + decode + transcribe work.
 	return nil
 }
 
@@ -155,11 +181,18 @@ func decodeOggOpus(oggData []byte) ([]byte, error) {
 	return pcm.Bytes(), nil
 }
 
-// writeWAV saves 16-bit little-endian mono PCM as a canonical WAV file. A WAV is
-// just a 44-byte header (RIFF/fmt/data chunks describing the format + sizes)
-// followed by the raw samples — which is why we can hand-assemble it here without
-// a library. sampleRate must match the rate the PCM was decoded at.
+// writeWAV saves 16-bit little-endian mono PCM as a canonical WAV file.
+// sampleRate must match the rate the PCM was decoded at.
 func writeWAV(path string, pcm []byte, sampleRate int) error {
+	return os.WriteFile(path, wavBytes(pcm, sampleRate), 0o644)
+}
+
+// wavBytes builds a canonical WAV file in memory from 16-bit little-endian mono
+// PCM. A WAV is just a 44-byte header (RIFF/fmt/data chunks describing the format +
+// sizes) followed by the raw samples — which is why we can hand-assemble it without
+// a library. Returning bytes (not writing a file) lets both the disk saver and the
+// whisper HTTP upload share one builder.
+func wavBytes(pcm []byte, sampleRate int) []byte {
 	const (
 		numChannels   = 1
 		bitsPerSample = 16
@@ -186,5 +219,5 @@ func writeWAV(path string, pcm []byte, sampleRate int) error {
 	binary.Write(&buf, binary.LittleEndian, uint32(len(pcm)))
 	buf.Write(pcm)
 
-	return os.WriteFile(path, buf.Bytes(), 0o644)
+	return buf.Bytes()
 }
