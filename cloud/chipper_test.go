@@ -105,6 +105,38 @@ func TestReceiveAudioCanceledIsNotAnError(t *testing.T) {
 	}
 }
 
+// TestReplyWithAnswer checks we send exactly one final knowledge-graph response that
+// carries the LLM answer as spoken text. The robot reads one is_final message and
+// discards everything else, so getting these fields right is the whole round-trip:
+// IsFinal must be true, ResponseType must be KNOWLEDGE_GRAPH, and SpokenText must be
+// the answer the robot will say aloud.
+func TestReplyWithAnswer(t *testing.T) {
+	stream := &fakeIntentGraphStream{}
+	err := replyWithAnswer(stream, "what is vector", "Vector is a small robot.", "vic-00e20100")
+	if err != nil {
+		t.Fatalf("replyWithAnswer: %v", err)
+	}
+	if len(stream.sent) != 1 {
+		t.Fatalf("sent %d responses, want exactly 1 (robot reads one final message)", len(stream.sent))
+	}
+	got := stream.sent[0]
+	if !got.GetIsFinal() {
+		t.Error("IsFinal = false, want true (robot ignores non-final messages)")
+	}
+	if got.GetResponseType() != chipperpb.IntentGraphMode_KNOWLEDGE_GRAPH {
+		t.Errorf("ResponseType = %v, want KNOWLEDGE_GRAPH", got.GetResponseType())
+	}
+	if got.GetSpokenText() != "Vector is a small robot." {
+		t.Errorf("SpokenText = %q, want the LLM answer", got.GetSpokenText())
+	}
+	if got.GetQueryText() != "what is vector" {
+		t.Errorf("QueryText = %q, want the transcript", got.GetQueryText())
+	}
+	if got.GetDeviceId() != "vic-00e20100" {
+		t.Errorf("DeviceId = %q, want the robot id echoed back", got.GetDeviceId())
+	}
+}
+
 // TestWriteWAVHeader checks the file we save is a well-formed 16-bit mono WAV: the
 // magic strings, the declared sample rate, and the data length must all line up
 // with the PCM we handed in, or players render garbage.

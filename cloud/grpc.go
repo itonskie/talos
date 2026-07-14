@@ -12,15 +12,16 @@ import (
 // Chipper (voice). jdocsPath is where the document store persists to ("" =
 // in-memory only, used by tests); audioDir is where received voice utterances are
 // saved as .wav ("" = don't save); tr is the speech-to-text backend ("" model =>
-// nil, transcription disabled).
+// nil, transcription disabled); llm turns transcripts into spoken answers (nil =>
+// no reply is sent).
 //
 // No TLS credentials are attached: the listener we hand to Serve() is already a
 // tls.Listener, so gRPC treats each connection as a plain net.Conn carrying
 // HTTP/2. This is the "TLS on the outside, gRPC on the inside" split.
-func newGRPCServer(jdocsPath, audioDir string, tr Transcriber) *grpc.Server {
+func newGRPCServer(jdocsPath, audioDir string, tr Transcriber, llm LLMClient) *grpc.Server {
 	s := grpc.NewServer()
 	tokenpb.RegisterTokenServer(s, newTokenServer())
 	jdocspb.RegisterJdocsServer(s, newJdocsServer(jdocsPath))
-	chipperpb.RegisterChipperGrpcServer(s, newChipperServer(audioDir, tr))
+	chipperpb.RegisterChipperGrpcServer(s, newChipperServer(audioDir, tr, llm))
 	return s
 }

@@ -29,7 +29,7 @@ func TestHandshakePresentsEscapePodCert(t *testing.T) {
 		t.Fatalf("listenTLS: %v", err)
 	}
 	defer ln.Close()
-	srv := newGRPCServer("", "", nil) // in-memory jdocs store, no wav saving
+	srv := newGRPCServer("", "", nil, nil) // in-memory jdocs store, no wav saving
 	go srv.Serve(ln)
 	defer srv.GracefulStop()
 

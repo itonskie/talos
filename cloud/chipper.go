@@ -27,9 +27,9 @@ const chipperSampleRate = 48000
 // chipperServer implements chipperpb.ChipperGrpcServer — the robot's voice path.
 // The live RPC on current firmware is the bidirectional stream StreamingIntentGraph:
 // the robot streams microphone audio up (16 kHz mono Opus-in-Ogg, ~120 ms chunks),
-// and normally we'd stream one final IntentResult back. This ticket only proves we
-// receive + decode the audio, so we save a .wav and don't reply meaningfully yet
-// (a real intent response lands in a later ticket).
+// and we stream one final IntentGraphResponse back. Full round-trip: receive +
+// decode the audio, transcribe it (Whisper), route the transcript to the local LLM,
+// and send exactly one is_final knowledge-graph reply the robot speaks aloud.
 //
 // Embedding UnimplementedChipperGrpcServer gives every RPC we don't handle
 // (TextIntent, StreamingKnowledgeGraph, ...) a default "unimplemented" reply, so we
@@ -40,26 +40,28 @@ type chipperServer struct {
 	audioDir    string      // where received utterances are written as .wav ("" = don't save)
 	seq         int         // counter so successive utterances get distinct filenames
 	transcriber Transcriber // speech-to-text backend (nil = STT disabled, e.g. before the model is downloaded)
+	llm         LLMClient   // language model that turns the transcript into a spoken answer (nil = don't reply)
 }
 
 // newChipperServer builds the voice service. audioDir is created if missing; ""
 // disables saving (used by tests that only exercise decode logic). tr is the
 // speech-to-text backend; nil disables transcription (the pipeline still receives,
-// decodes, and saves audio).
-func newChipperServer(audioDir string, tr Transcriber) *chipperServer {
+// decodes, and saves audio). llm turns the transcript into a spoken answer; nil
+// disables the reply (used before an LLM endpoint is configured, and by tests).
+func newChipperServer(audioDir string, tr Transcriber, llm LLMClient) *chipperServer {
 	if audioDir != "" {
 		if err := os.MkdirAll(audioDir, 0o755); err != nil {
 			log.Printf("chipper: could not create audio dir %s: %v", audioDir, err)
 		}
 	}
-	return &chipperServer{audioDir: audioDir, transcriber: tr}
+	return &chipperServer{audioDir: audioDir, transcriber: tr, llm: llm}
 }
 
-// StreamingIntentGraph handles one voice utterance end to end: receive the audio
-// off the bidirectional stream, decode Opus-in-Ogg to raw PCM, and save a .wav we
-// can play back. We deliberately do NOT send a meaningful IntentResult yet — the
-// goal here is proving the audio arrives intact. Returning nil ends the RPC and
-// closes the stream cleanly, which the robot tolerates.
+// StreamingIntentGraph handles one voice utterance end to end: receive the audio off
+// the bidirectional stream, decode Opus-in-Ogg to raw PCM, transcribe it, route the
+// transcript to the LLM, and send exactly one is_final reply the robot speaks. Each
+// stage is timestamped so our latency is attributable per-stage, not one black-box
+// number. Returning nil ends the RPC and closes the stream cleanly.
 func (s *chipperServer) StreamingIntentGraph(stream chipperpb.ChipperGrpc_StreamingIntentGraphServer) error {
 	audio, deviceID, err := receiveAudio(stream)
 	if err != nil {
@@ -74,11 +76,17 @@ func (s *chipperServer) StreamingIntentGraph(stream chipperpb.ChipperGrpc_Stream
 	}
 	log.Printf("chipper: received utterance from device=%q (%d bytes Opus-in-Ogg)", deviceID, len(audio))
 
+	// Clock the pipeline from end-of-speech onward. The robot cares about
+	// end-of-speech -> spoken answer; receive time is the robot talking, not our
+	// latency, so timing starts here.
+	timer := newStageTimer(time.Now())
+
 	pcm, err := decodeOggOpus(audio)
 	if err != nil {
 		log.Printf("chipper: decoding Opus failed: %v", err)
 		return err
 	}
+	timer.mark("decode", time.Now())
 	log.Printf("chipper: decoded to %d bytes PCM (%d ms @ %d Hz mono)",
 		len(pcm), len(pcm)/2*1000/chipperSampleRate, chipperSampleRate)
 
@@ -92,19 +100,17 @@ func (s *chipperServer) StreamingIntentGraph(stream chipperpb.ChipperGrpc_Stream
 		log.Printf("chipper: saved %s — play it back to verify", path)
 	}
 
-	// Speech-to-text: downsample, trim to the spoken segment with VAD, and run
-	// batch Whisper. We only log the transcript this ticket — no intent/LLM reply
-	// yet. An STT error is logged but does not fail the RPC: losing the transcript
-	// shouldn't tear down the voice stream.
+	// Speech-to-text: downsample, trim to the spoken segment with VAD, and run batch
+	// Whisper. An STT error is logged but does not fail the RPC: losing the
+	// transcript shouldn't tear down the voice stream.
 	//
-	// Use a fresh context, NOT stream.Context(): the robot cancels the RPC a few
-	// seconds after end-of-speech (its own timeout, since we don't send an intent
-	// result back yet). That cancellation would propagate through
-	// exec.CommandContext and kill whisper-cli mid-transcription. Decoupling lets
-	// transcription finish regardless of what the robot does with the stream.
-	sttCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	// Use a fresh context, NOT stream.Context(): if the robot cancels the RPC (its
+	// own timeout), that cancellation would propagate through exec.CommandContext and
+	// kill whisper-cli mid-transcription. Decoupling lets the round-trip finish.
+	pipeCtx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	transcript, err := s.transcribe(sttCtx, pcm)
+	transcript, err := s.transcribe(pipeCtx, pcm)
+	timer.mark("stt", time.Now())
 	switch {
 	case err != nil:
 		log.Printf("chipper: transcription failed: %v", err)
@@ -114,9 +120,50 @@ func (s *chipperServer) StreamingIntentGraph(stream chipperpb.ChipperGrpc_Stream
 		log.Printf("chipper: transcript: %q", transcript)
 	}
 
-	// No meaningful reply this ticket (see the type doc). Closing the stream is
-	// enough to prove receive + decode + transcribe work.
+	// Nothing to answer if we got no transcript, or if no LLM is configured. Close
+	// the stream cleanly; the robot re-arms.
+	if transcript == "" || s.llm == nil {
+		return nil
+	}
+
+	// Route the transcript to the LLM and speak its answer back.
+	answer, err := s.llm.Generate(pipeCtx, buildPrompt(transcript))
+	timer.mark("llm", time.Now())
+	if err != nil {
+		log.Printf("chipper: LLM generation failed: %v", err)
+		return nil // don't tear down the stream over an LLM hiccup
+	}
+	log.Printf("chipper: answer: %q", answer)
+
+	if err := replyWithAnswer(stream, transcript, answer, deviceID); err != nil {
+		log.Printf("chipper: sending reply failed: %v", err)
+		return err
+	}
+	timer.mark("send", time.Now())
+	log.Printf("chipper: spoke answer to device=%q [%s]", deviceID, timer.summary())
 	return nil
+}
+
+// replyWithAnswer sends exactly one is_final IntentGraphResponse carrying the LLM's
+// answer as spoken text. This is the knowledge-graph path: ResponseType
+// KNOWLEDGE_GRAPH plus the Action sentinel "intent_knowledge_response_extend_bypass"
+// tells Vector's firmware to speak SpokenText verbatim instead of running a fixed
+// built-in intent. The robot reads this one message and ends its turn (it discards
+// any non-final messages), so we send once and let the handler close the stream.
+// Shape verified against wire-pod's KnowledgeGraphResponseIG.
+func replyWithAnswer(stream chipperpb.ChipperGrpc_StreamingIntentGraphServer, transcript, answer, deviceID string) error {
+	return stream.Send(&chipperpb.IntentGraphResponse{
+		DeviceId:     deviceID,
+		ResponseType: chipperpb.IntentGraphMode_KNOWLEDGE_GRAPH,
+		IsFinal:      true,
+		QueryText:    transcript,
+		SpokenText:   answer,
+		CommandType:  chipperpb.RobotMode_VOICE_COMMAND.String(),
+		IntentResult: &chipperpb.IntentResult{
+			QueryText: transcript,
+			Action:    "intent_knowledge_response_extend_bypass",
+		},
+	})
 }
 
 // receiveAudio drains the robot's upstream audio from the bidirectional stream and

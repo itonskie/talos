@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"google.golang.org/grpc"
 )
@@ -27,6 +28,9 @@ func main() {
 	whisperModel := flag.String("whisper-model", "models/ggml-large-v3-turbo.bin", "path to a ggml whisper model (\"\" = disable transcription)")
 	whisperHost := flag.String("whisper-host", "127.0.0.1", "host the resident whisper-server binds to")
 	whisperPort := flag.Int("whisper-port", 8090, "port for the resident whisper-server (kept off :8080, which the /setup page uses)")
+	llmEndpoint := flag.String("llm-endpoint", "http://192.168.1.144:11434", "base URL of the Ollama server that answers questions (\"\" = disable LLM replies)")
+	llmModel := flag.String("llm-model", "llama3.2:3b", "Ollama model tag used to answer questions (small non-reasoning models answer fast enough to beat the robot's stream timeout; gpt-oss:20b reasons for ~12s and times out)")
+	llmTimeout := flag.Duration("llm-timeout", 60*time.Second, "max time for one LLM answer before giving up")
 	flag.Parse()
 
 	cert, err := loadKeyPair(*certPath, *keyPath)
@@ -82,7 +86,28 @@ func main() {
 		log.Printf("talos cloud: speech-to-text disabled (no whisper model configured)")
 	}
 
-	grpcServer := newGRPCServer(*jdocsFile, *audioDir, transcriber)
+	// The LLM that answers questions. Skip it (nil) if no endpoint is configured, so
+	// the voice pipeline still receives + transcribes without a model reachable.
+	var llm LLMClient
+	if *llmEndpoint != "" {
+		llm = newOllamaClient(*llmEndpoint, *llmModel, *llmTimeout)
+		log.Printf("talos cloud: LLM replies enabled (%s, model %s)", *llmEndpoint, *llmModel)
+		// Warm the model now so the first real question doesn't eat a cold load.
+		// Fire-and-forget in a goroutine so startup isn't blocked if Ollama is slow.
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), *llmTimeout)
+			defer cancel()
+			if _, err := llm.Generate(ctx, "Say ready."); err != nil {
+				log.Printf("talos cloud: LLM warm-up failed (first question may be slow): %v", err)
+			} else {
+				log.Printf("talos cloud: LLM warmed up and resident")
+			}
+		}()
+	} else {
+		log.Printf("talos cloud: LLM replies disabled (no endpoint configured)")
+	}
+
+	grpcServer := newGRPCServer(*jdocsFile, *audioDir, transcriber, llm)
 	// One gRPC server can accept from several listeners; serve both ports.
 	for _, l := range []net.Listener{ln, ln2} {
 		l := l
