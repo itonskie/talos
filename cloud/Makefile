@@ -5,7 +5,7 @@ BINARY := talos
 MODEL  := models/ggml-large-v3-turbo.bin
 MODEL_URL := https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo.bin
 
-.PHONY: help build test vet run run-hello baseline model clean dash-install dash-dev dash-test dash-build
+.PHONY: help build test vet run run-hello baseline model clean run-brain brain-test brain-roundtrip dash-install dash-dev dash-test dash-build
 
 # Offline measurement: replay recorded question WAVs through the pipeline (no robot,
 # no sudo). Put one 16-bit mono WAV per question in $(QSET), then `make baseline`.
@@ -39,6 +39,20 @@ run-hello: build ## Reply to every question with $(REPLY) (default "Hello."); pa
 
 baseline: build ## Replay recorded questions in $(QSET) through Talos offline; print latency + answers (no robot)
 	./$(BINARY) --whisper-bin $(shell which whisper-server) --replay $(QSET) --trials $(TRIALS)
+
+# The Python brain lives one level up in ../brain and is stdlib-only (no venv/pip).
+run-brain: ## Run the Python brain service (stub answers) on 127.0.0.1:5005
+	python3 ../brain/app.py
+
+brain-test: ## Run the Python brain's tests (stdlib unittest, no deps)
+	cd ../brain && python3 -m unittest
+
+# True offline round-trip: recorded question WAVs -> cloud pipeline -> Python brain ->
+# spoken answer, all without the robot. Start the brain first: run `make run-brain` in
+# another shell, then `make brain-roundtrip` here. (The cloud defaults to the brain at
+# 127.0.0.1:5005, so replay routes through it automatically.)
+brain-roundtrip: build ## Replay questions through cloud -> Python brain -> answer (needs 'make run-brain' running)
+	./$(BINARY) --whisper-bin $(shell which whisper-server) --replay $(QSET) --trials 1
 
 model: ## Download the whisper model if missing (large-v3-turbo, ~1.5GB)
 	@test -f $(MODEL) || ( mkdir -p models && curl -L -o $(MODEL) $(MODEL_URL) )

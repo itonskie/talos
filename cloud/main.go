@@ -28,10 +28,8 @@ func main() {
 	whisperModel := flag.String("whisper-model", "models/ggml-large-v3-turbo.bin", "path to a ggml whisper model (\"\" = disable transcription)")
 	whisperHost := flag.String("whisper-host", "127.0.0.1", "host the resident whisper-server binds to")
 	whisperPort := flag.Int("whisper-port", 8090, "port for the resident whisper-server (kept off :8080, which the /setup page uses)")
-	llmEndpoint := flag.String("llm-endpoint", "http://192.168.1.144:11434", "base URL of the Ollama server that answers questions (\"\" = disable LLM replies)")
-	llmModel := flag.String("llm-model", "llama3.2:3b", "Ollama model tag used to answer questions (small non-reasoning models answer fast enough to beat the robot's stream timeout; gpt-oss:20b reasons for ~12s and times out)")
-	llmTimeout := flag.Duration("llm-timeout", 60*time.Second, "max time for one LLM answer before giving up")
-	llmMaxTokens := flag.Int("llm-max-tokens", 64, "cap on answer length in tokens (0 = uncapped); tight so the reply lands inside the robot's response window")
+	brainEndpoint := flag.String("brain-endpoint", "http://127.0.0.1:5005", "base URL of the Python brain service that answers questions (\"\" = disable brain replies). The brain owns the model/skills/memory; the cloud is a thin forwarder.")
+	llmTimeout := flag.Duration("llm-timeout", 60*time.Second, "max time for one brain answer before giving up")
 	dashboardAddr := flag.String("dashboard-addr", "0.0.0.0:8081", "plain-HTTP listen address for the observability dashboard + its /ws WebSocket")
 	dashboardDir := flag.String("dashboard-dir", "dashboard/dist", "directory holding the built dashboard (Vite `dist/`); empty serves only /ws")
 	replyOverride := flag.String("reply-override", "", "diagnostic: if set, reply to every utterance with this exact text and skip the LLM")
@@ -52,11 +50,11 @@ func main() {
 		log.Printf("talos cloud: speech-to-text disabled (no whisper model configured)")
 	}
 
-	llm := buildLLM(*llmEndpoint, *llmModel, *llmMaxTokens, *llmTimeout)
+	llm := buildBrain(*brainEndpoint, *llmTimeout)
 	if llm != nil {
-		log.Printf("talos cloud: LLM replies enabled (%s, model %s)", *llmEndpoint, *llmModel)
+		log.Printf("talos cloud: brain replies enabled (%s)", *brainEndpoint)
 	} else {
-		log.Printf("talos cloud: LLM replies disabled (no endpoint configured)")
+		log.Printf("talos cloud: brain replies disabled (no endpoint configured)")
 	}
 
 	// --replay: offline measurement. Push recorded WAVs through the identical
@@ -104,16 +102,17 @@ func main() {
 		}
 	}
 
-	// Warm the LLM now so the first real question doesn't eat a cold load.
-	// Fire-and-forget in a goroutine so startup isn't blocked if Ollama is slow.
+	// Ping the brain at startup: a round-trip health check of the cloud->brain hop,
+	// and (later) a chance for the brain to warm its model so the first real question
+	// doesn't eat a cold load. Fire-and-forget so startup isn't blocked if it's slow.
 	if llm != nil {
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), *llmTimeout)
 			defer cancel()
 			if _, err := llm.Generate(ctx, "Say ready."); err != nil {
-				log.Printf("talos cloud: LLM warm-up failed (first question may be slow): %v", err)
+				log.Printf("talos cloud: brain warm-up/ping failed (first question may be slow): %v", err)
 			} else {
-				log.Printf("talos cloud: LLM warmed up and resident")
+				log.Printf("talos cloud: brain reachable (startup round-trip ok)")
 			}
 		}()
 	}
@@ -190,11 +189,3 @@ func buildTranscriber(bin, model, host string, port int) (Transcriber, *whisperS
 	return ws, ws, nil
 }
 
-// buildLLM returns the Ollama client, or a nil LLMClient when no endpoint is set (so
-// the pipeline still transcribes without a model reachable).
-func buildLLM(endpoint, model string, maxTokens int, timeout time.Duration) LLMClient {
-	if endpoint == "" {
-		return nil
-	}
-	return newOllamaClient(endpoint, model, maxTokens, timeout)
-}
