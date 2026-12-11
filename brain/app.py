@@ -20,9 +20,11 @@ from agent import run_agent, extract_transcript
 from llm import LLMClient, GPUWaker, LLMError
 from skills import REGISTRY
 import memory
+import providers
 import skills_basic  # registers the basic skills on REGISTRY (import side effect)
 import skills_web  # registers web_search
 import skills_memory  # registers remember / forget / search_past_chats
+import skills_morning  # registers morning_orientation / add_task / complete_task
 
 # When the LLM is down and we're waking the GPU, return this short reply instead of waiting.
 WAKING_REPLY = "One moment, my brain is waking up. Ask me again in a minute."
@@ -102,6 +104,13 @@ def build_brain_from_env() -> Brain:
     waker = GPUWaker(mode_url=gpu_mode_url, api_key=api_key)
     store = memory.MemoryStore(memory_db, person_id)
     memory.set_store(store)
+
+    # The morning skills read these. The calendar is a stub until the user signs in.
+    tasks_file = os.environ.get("TALOS_TASKS_FILE", "tasks.json")
+    providers.set_providers(
+        providers.LocalFileTaskProvider(tasks_file),
+        providers.NotConnectedCalendar(),
+    )
 
     return Brain(llm=llm, waker=waker, memory=store)
 
