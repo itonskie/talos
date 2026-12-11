@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"flag"
+	"fmt"
 	"log"
 	"net"
 	"net/http"
@@ -28,6 +29,7 @@ func main() {
 	whisperModel := flag.String("whisper-model", "models/ggml-large-v3-turbo.bin", "path to a ggml whisper model (\"\" = disable transcription)")
 	whisperHost := flag.String("whisper-host", "127.0.0.1", "host the resident whisper-server binds to")
 	whisperPort := flag.Int("whisper-port", 8090, "port for the resident whisper-server (kept off :8080, which the /setup page uses)")
+	whisperURL := flag.String("whisper-url", "", "attach to an already-running whisper-server at this base URL instead of spawning one (used on the home server, where whisper runs in its own CUDA container)")
 	brainEndpoint := flag.String("brain-endpoint", "http://127.0.0.1:5005", "base URL of the Python brain service that answers questions (\"\" = disable brain replies). The brain owns the model/skills/memory; the cloud is a thin forwarder.")
 	llmTimeout := flag.Duration("llm-timeout", 60*time.Second, "max time for one brain answer before giving up")
 	dashboardAddr := flag.String("dashboard-addr", "0.0.0.0:8081", "plain-HTTP listen address for the observability dashboard + its /ws WebSocket")
@@ -39,7 +41,7 @@ func main() {
 
 	// Build the pipeline dependencies (speech-to-text + LLM) first — they are shared
 	// by both the live server and the offline --replay harness.
-	transcriber, ws, err := buildTranscriber(*whisperBin, *whisperModel, *whisperHost, *whisperPort)
+	transcriber, ws, err := buildTranscriber(*whisperURL, *whisperBin, *whisperModel, *whisperHost, *whisperPort)
 	if err != nil {
 		log.Fatalf("talos: whisper: %v", err)
 	}
@@ -178,7 +180,18 @@ func main() {
 // model is configured, startWhisperServer returns a nil *whisperServer; we return a
 // nil Transcriber *interface* in that case (not a typed-nil interface wrapping a nil
 // pointer, which would be != nil and break the handler's `if transcriber == nil`).
-func buildTranscriber(bin, model, host string, port int) (Transcriber, *whisperServer, error) {
+func buildTranscriber(url, bin, model, host string, port int) (Transcriber, *whisperServer, error) {
+	if url != "" {
+		ws, err := connectWhisperServer(url, 120*time.Second)
+		// Fail loudly rather than run deaf: under Docker's restart policy the cloud
+		// exits, comes back, and attaches once whisper has loaded its model. (A nil
+		// *whisperServer must not be returned as a Transcriber — the non-nil
+		// interface would pass main's nil check and crash on first use.)
+		if err != nil {
+			return nil, nil, fmt.Errorf("attach to whisper at %s: %w", url, err)
+		}
+		return ws, ws, nil
+	}
 	ws, err := startWhisperServer(bin, model, host, port)
 	if err != nil {
 		return nil, nil, err

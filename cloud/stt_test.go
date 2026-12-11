@@ -2,7 +2,10 @@ package main
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 // TestVoiceSegmentTrimsSilence is the failing test that drives frameIsSpeech: a
@@ -113,5 +116,30 @@ func TestTranscribeGatesSilence(t *testing.T) {
 	}
 	if ft.called {
 		t.Fatal("transcriber was called on silence; VAD should have gated it")
+	}
+}
+
+// TestConnectWhisperServer drives connectWhisperServer: on the server, whisper runs
+// in its own container, so the cloud must *attach* to an already-running
+// whisper-server by URL instead of spawning one. A reachable URL returns a ready
+// client pointed at it; an unreachable one returns an error once the timeout passes.
+func TestConnectWhisperServer(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer srv.Close()
+
+	ws, err := connectWhisperServer(srv.URL, time.Second)
+	if err != nil {
+		t.Fatalf("connect to live server: %v", err)
+	}
+	if ws.baseURL != srv.URL {
+		t.Errorf("baseURL = %q, want %q", ws.baseURL, srv.URL)
+	}
+	if ws.cmd != nil {
+		t.Errorf("attached server must not own a subprocess")
+	}
+	ws.Stop() // must be a no-op, not a panic, for an attached server
+
+	if _, err := connectWhisperServer("http://127.0.0.1:1", 300*time.Millisecond); err == nil {
+		t.Errorf("connect to dead URL: want error, got nil")
 	}
 }

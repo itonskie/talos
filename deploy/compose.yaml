@@ -1,0 +1,45 @@
+# Talos on minisforum-home. Ship it from the Mac with `make deploy`.
+#
+# Every service uses host networking: the cloud must announce escapepod.local over
+# mDNS to the LAN (a Docker bridge network would hide it), and the brain reaches
+# Strata and SearXNG, which listen on the host's localhost.
+#
+# Ports on the host (keep clear of Strata :8090, NPM :80/:81, Open WebUI :3005):
+#   443, 8084  cloud TLS doors the robot dials (443 freed from NPM by `make free-443`)
+#   8080       cloud /setup page (localhost only; reach it over an SSH tunnel)
+#   8081       cloud dashboard + /ws
+#   8091       whisper-server (localhost only)
+#   5005       brain (localhost only)
+#
+# Machine state lives outside the repo, in /srv/data/talos (filled by `make deploy-data`).
+
+name: talos
+
+services:
+  whisper:
+    image: ghcr.io/ggml-org/whisper.cpp:main-cuda
+    restart: unless-stopped
+    network_mode: host
+    gpus: all
+    volumes:
+      - /srv/data/talos/models:/models:ro
+    entrypoint: ["whisper-server"]
+    command: ["-m", "/models/ggml-large-v3-turbo.bin", "--host", "127.0.0.1", "--port", "8091"]
+
+  brain:
+    build: ../brain
+    restart: unless-stopped
+    network_mode: host
+
+  cloud:
+    build: ../cloud
+    restart: unless-stopped
+    network_mode: host
+    depends_on: [whisper, brain]
+    volumes:
+      - /srv/data/talos/certs:/app/certs:ro
+      - /srv/data/talos/audio:/app/audio
+      - /srv/data/talos/state:/app/state
+    command:
+      - "-whisper-url=http://127.0.0.1:8091"
+      - "-jdocs-file=state/jdocs.json"

@@ -1,6 +1,14 @@
 # Talos cloud server — common tasks. Run `make help` for the list.
 # Note: Makefile recipes must be indented with a TAB, not spaces.
 
+# macOS: the Command Line Tools linker cannot read the MacOSX27 SDK's .tbd stubs
+# yet ("unknown architecture arm64e.x1"), so cgo links fail. Pin the 26.5 SDK when
+# it is installed; Linux (the server's Docker build) never sees this.
+SDK265 := /Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk
+ifneq ($(wildcard $(SDK265)),)
+export SDKROOT ?= $(SDK265)
+endif
+
 BINARY := talos
 MODEL  := models/ggml-large-v3-turbo.bin
 MODEL_URL := https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo.bin

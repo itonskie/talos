@@ -1,0 +1,8 @@
+# Keep the build context small: no models, recordings, secrets or local binaries.
+models/
+audio/
+certs/
+talos
+cloud
+jdocs.json
+dashboard/node_modules/

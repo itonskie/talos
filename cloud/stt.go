@@ -211,6 +211,22 @@ func startWhisperServer(bin, model, host string, port int) (*whisperServer, erro
 	return ws, nil
 }
 
+// connectWhisperServer attaches to a whisper-server someone else already runs (on
+// the home server it lives in its own CUDA container) instead of spawning one. It
+// still waits for the port to answer, because the container may be loading its
+// model while the cloud starts. The returned server owns no subprocess, so Stop is
+// a no-op.
+func connectWhisperServer(url string, timeout time.Duration) (*whisperServer, error) {
+	ws := &whisperServer{
+		baseURL: strings.TrimRight(url, "/"),
+		client:  &http.Client{},
+	}
+	if err := ws.waitReady(timeout); err != nil {
+		return nil, err
+	}
+	return ws, nil
+}
+
 // waitReady polls the server root until it answers or the timeout elapses. A big
 // model (large-v3-turbo is ~1.5 GB) can take many seconds to load into Metal the
 // first time, so we allow a generous window.
