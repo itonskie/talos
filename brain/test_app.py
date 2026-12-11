@@ -13,6 +13,37 @@ import urllib.request
 from http.server import ThreadingHTTPServer
 
 import app
+from llm import LLMError
+
+
+class FakeLLM:
+    """A fake LLM client that returns a fixed reply or raises."""
+
+    def __init__(self, up=True, reply="fake answer"):
+        self._up = up
+        self._reply = reply
+
+    def is_up(self):
+        return self._up
+
+    def chat(self, prompt):
+        if isinstance(self._reply, Exception):
+            raise self._reply
+        return self._reply
+
+
+class FakeWaker:
+    """A fake GPU waker that can block on an event."""
+
+    def __init__(self):
+        self.wake_started = threading.Event()
+        self.wake_gate = threading.Event()
+        self.calls = 0
+
+    def wake(self):
+        self.calls += 1
+        self.wake_started.set()
+        self.wake_gate.wait(timeout=2.0)
 
 
 class BrainRoundTripTest(unittest.TestCase):
@@ -23,6 +54,8 @@ class BrainRoundTripTest(unittest.TestCase):
         self.port = self.server.server_address[1]
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
+
+        self.server.brain = None  # Set per test
 
     def tearDown(self):
         self.server.shutdown()
@@ -37,12 +70,62 @@ class BrainRoundTripTest(unittest.TestCase):
         with urllib.request.urlopen(req) as resp:
             return resp.status, json.loads(resp.read())
 
-    def test_generate_returns_stub_reply(self):
-        status, body = self._post("/generate", {"prompt": "what time is it"})
+    def test_llm_up_returns_chat_reply(self):
+        llm = FakeLLM(up=True, reply="test answer")
+        waker = FakeWaker()
+        self.server.brain = app.Brain(llm=llm, waker=waker)
+
+        status, body = self._post("/generate", {"prompt": "hello"})
         self.assertEqual(status, 200)
-        self.assertEqual(body["reply"], app.STUB_REPLY)
+        self.assertEqual(body["reply"], "test answer")
+
+    def test_llm_down_returns_waking_reply(self):
+        llm = FakeLLM(up=False)
+        waker = FakeWaker()
+        self.server.brain = app.Brain(llm=llm, waker=waker)
+
+        status, body = self._post("/generate", {"prompt": "hello"})
+        self.assertEqual(status, 200)
+        self.assertEqual(body["reply"], app.WAKING_REPLY)
+
+        # Wait for the wake to start
+        waker.wake_started.wait(timeout=1.0)
+        waker.wake_gate.set()
+
+    def test_wake_starts_only_once(self):
+        llm = FakeLLM(up=False)
+        waker = FakeWaker()
+        self.server.brain = app.Brain(llm=llm, waker=waker)
+
+        # Call twice quickly while the first wake is still running
+        self._post("/generate", {"prompt": "first"})
+        self._post("/generate", {"prompt": "second"})
+
+        # Wait for the wake to start
+        waker.wake_started.wait(timeout=1.0)
+
+        self.assertEqual(waker.calls, 1, "two quick requests while down must start ONE wake")
+
+        # Release the wake
+        waker.wake_gate.set()
+
+    def test_chat_raises_llm_error_returns_502(self):
+        llm = FakeLLM(up=True, reply=LLMError("test error"))
+        waker = FakeWaker()
+        self.server.brain = app.Brain(llm=llm, waker=waker)
+
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            self._post("/generate", {"prompt": "hello"})
+
+        self.assertEqual(ctx.exception.code, 502)
+        error_body = json.loads(ctx.exception.read())
+        self.assertIn("error", error_body)
 
     def test_unknown_path_is_404(self):
+        llm = FakeLLM(up=True)
+        waker = FakeWaker()
+        self.server.brain = app.Brain(llm=llm, waker=waker)
+
         with self.assertRaises(urllib.error.HTTPError) as ctx:
             self._post("/nope", {"prompt": "hi"})
         self.assertEqual(ctx.exception.code, 404)

@@ -26,7 +26,7 @@ AUDIODIR := audio
 # Default target: show what's available.
 .DEFAULT_GOAL := help
 
-.PHONY: help dev run voice play build test clean deploy deploy-data server-setup free-443 logs status
+.PHONY: help dev run voice play build test clean deploy deploy-data server-setup free-443 logs status brain-bench
 
 help:
 	@echo "Talos make targets:"
@@ -45,6 +45,7 @@ help:
 	@echo "  make deploy       - ship the code and (re)start Talos"
 	@echo "  make logs         - follow the Talos logs"
 	@echo "  make status       - containers + GPU memory"
+	@echo "  make brain-bench  - time 5 LLM answers from inside the brain container"
 
 # Dev mode: no privileged port, no mDNS announce (no robot involved). Open the
 # onboarding page at http://127.0.0.1:8080/setup/ in Chrome.
@@ -123,3 +124,7 @@ logs:
 
 status:
 	ssh $(SERVER) 'cd $(STACK)/deploy && docker compose ps; nvidia-smi --query-gpu=memory.used,memory.total --format=csv'
+
+# Latency check for the brain's LLM call (ticket #28), run where the brain runs.
+brain-bench:
+	ssh $(SERVER) 'cd $(STACK)/deploy && docker compose exec brain python bench.py'

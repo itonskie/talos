@@ -75,3 +75,6 @@ cloud/jdocs.json
 # (the RTS engine source + LICENSE) and the page's endpoint config — keep them.
 !cloud/setup/vendor/
 !cloud/setup/js/env/
+
+# Brokkr local-model worker runs (worktrees, reports, ledger)
+.brokkr/

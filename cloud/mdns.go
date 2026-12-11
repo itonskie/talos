@@ -43,8 +43,15 @@ func announceMDNS(instance string, port int) (func(), error) {
 	if err != nil {
 		return nil, fmt.Errorf("mDNS register: %w", err)
 	}
+	// zeroconf never answers A queries for the bare host name (see mdns_host.go),
+	// so a second small responder does exactly that.
+	stopHost, err := answerHostMDNS(host, ip)
+	if err != nil {
+		server.Shutdown()
+		return nil, err
+	}
 	log.Printf("talos cloud: mDNS owns %s.local -> %s", host, ip)
-	return server.Shutdown, nil
+	return func() { stopHost(); server.Shutdown() }, nil
 }
 
 // outboundIP returns this machine's primary LAN IPv4 address — the source

@@ -26,10 +26,20 @@ services:
     entrypoint: ["whisper-server"]
     command: ["-m", "/models/ggml-large-v3-turbo.bin", "--host", "127.0.0.1", "--port", "8091"]
 
+  # The brain talks to Qwen4 (gpu-switch "qwen4" mode, 127.0.0.1:8092). When Qwen4 is
+  # down it asks gpu-switch (:8097) to wake it; gpu-switch wants its API key from
+  # host-network callers, so the key file is mounted read-only (never copied).
   brain:
     build: ../brain
     restart: unless-stopped
     network_mode: host
+    environment:
+      TALOS_LLM_URL: http://127.0.0.1:8092/v1
+      TALOS_LLM_MODEL: qwen4-35b-a3b-ud-iq4_xs
+      TALOS_GPU_MODE_URL: http://127.0.0.1:8097/mode
+      TALOS_GPU_KEY_FILE: /run/secrets/gpu-key
+    volumes:
+      - /home/markoesterdal/gpu-switch/api-key:/run/secrets/gpu-key:ro
 
   cloud:
     build: ../cloud
