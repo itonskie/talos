@@ -32,12 +32,17 @@ func main() {
 	whisperURL := flag.String("whisper-url", "", "attach to an already-running whisper-server at this base URL instead of spawning one (used on the home server, where whisper runs in its own CUDA container)")
 	brainEndpoint := flag.String("brain-endpoint", "http://127.0.0.1:5005", "base URL of the Python brain service that answers questions (\"\" = disable brain replies). The brain owns the model/skills/memory; the cloud is a thin forwarder.")
 	llmTimeout := flag.Duration("llm-timeout", 60*time.Second, "max time for one brain answer before giving up")
+	eosSilenceFlag := flag.Duration("eos-silence", 800*time.Millisecond, "silence after speech that ends an utterance early")
+	eosMinAudioFlag := flag.Duration("eos-min-audio", 1500*time.Millisecond, "never end an utterance early before this much audio (protects a pause right after the wake word)")
 	dashboardAddr := flag.String("dashboard-addr", "0.0.0.0:8081", "plain-HTTP listen address for the observability dashboard + its /ws WebSocket")
 	dashboardDir := flag.String("dashboard-dir", "dashboard/dist", "directory holding the built dashboard (Vite `dist/`); empty serves only /ws")
 	replyOverride := flag.String("reply-override", "", "diagnostic: if set, reply to every utterance with this exact text and skip the LLM")
 	replayDir := flag.String("replay", "", "offline mode: run every .wav in this directory through the pipeline and print latency + answers, then exit (no robot, no listeners)")
 	trials := flag.Int("trials", 5, "how many times to replay each file in --replay mode")
 	flag.Parse()
+
+	eosSilence = *eosSilenceFlag
+	eosMinAudio = *eosMinAudioFlag
 
 	// Build the pipeline dependencies (speech-to-text + LLM) first — they are shared
 	// by both the live server and the offline --replay harness.
@@ -201,4 +206,3 @@ func buildTranscriber(url, bin, model, host string, port int) (Transcriber, *whi
 	}
 	return ws, ws, nil
 }
-

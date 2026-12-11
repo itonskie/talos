@@ -93,12 +93,16 @@ type fakeIntentGraphStream struct {
 	reqs []*chipperpb.StreamingIntentGraphRequest
 	pos  int
 	sent []*chipperpb.IntentGraphResponse
+	// recvs counts Recv calls, so tests can assert the handler stopped reading
+	// the stream (e.g. after end-of-speech detection) instead of draining it.
+	recvs int
 	// termErr, if set, is returned once the requests run out instead of io.EOF —
 	// used to simulate the robot aborting the RPC (context canceled).
 	termErr error
 }
 
 func (f *fakeIntentGraphStream) Recv() (*chipperpb.StreamingIntentGraphRequest, error) {
+	f.recvs++
 	if f.pos >= len(f.reqs) {
 		if f.termErr != nil {
 			return nil, f.termErr
@@ -125,9 +129,12 @@ func TestReceiveAudioConcatenatesUntilEOF(t *testing.T) {
 		{InputAudio: []byte{0x06}},
 	}}
 
-	audio, deviceID, err := receiveAudio(stream)
+	audio, deviceID, early, err := receiveAudio(stream, nil)
 	if err != nil {
 		t.Fatalf("receiveAudio returned error: %v", err)
+	}
+	if early {
+		t.Error("early = true, want false (no done func: stream ran to EOF)")
 	}
 	if want := []byte{0x01, 0x02, 0x03, 0x04, 0x05, 0x06}; !bytes.Equal(audio, want) {
 		t.Fatalf("audio = %v, want %v", audio, want)
@@ -141,9 +148,12 @@ func TestReceiveAudioConcatenatesUntilEOF(t *testing.T) {
 // no error — the loop's exit condition is io.EOF, not "got at least one message".
 func TestReceiveAudioEmptyStream(t *testing.T) {
 	stream := &fakeIntentGraphStream{}
-	audio, _, err := receiveAudio(stream)
+	audio, _, early, err := receiveAudio(stream, nil)
 	if err != nil {
 		t.Fatalf("receiveAudio returned error: %v", err)
+	}
+	if early {
+		t.Errorf("early = true, want false (stream ended at EOF, not via done)")
 	}
 	if len(audio) != 0 {
 		t.Fatalf("audio = %v, want empty", audio)
@@ -162,15 +172,54 @@ func TestReceiveAudioCanceledIsNotAnError(t *testing.T) {
 		termErr: status.Error(codes.Canceled, "context canceled"),
 	}
 
-	audio, deviceID, err := receiveAudio(stream)
+	audio, deviceID, early, err := receiveAudio(stream, nil)
 	if err != nil {
 		t.Fatalf("receiveAudio returned error on cancel: %v", err)
+	}
+	if early {
+		t.Errorf("early = true, want false (stream ended by cancel, not via done)")
 	}
 	if want := []byte{0xAA, 0xBB, 0xCC}; !bytes.Equal(audio, want) {
 		t.Fatalf("audio = %v, want %v (audio before the abort should survive)", audio, want)
 	}
 	if deviceID != "vic-00e20100" {
 		t.Fatalf("deviceID = %q, want %q", deviceID, "vic-00e20100")
+	}
+}
+
+// TestReceiveAudioStopsWhenDone: end-of-speech detection. Once done says the
+// utterance is complete, receiveAudio must stop reading the stream right away —
+// no further Recv calls — and report early=true with exactly the audio it had.
+func TestReceiveAudioStopsWhenDone(t *testing.T) {
+	stream := &fakeIntentGraphStream{reqs: []*chipperpb.StreamingIntentGraphRequest{
+		{DeviceId: "vic-00e20100", InputAudio: []byte{0x01}},
+		{InputAudio: []byte{0x02}},
+		{InputAudio: []byte{0x03}},
+		{InputAudio: []byte{0x04}},
+		{InputAudio: []byte{0x05}},
+	}}
+	// done fires once three chunks are in (it is called after each append).
+	chunks := 0
+	done := func(audio []byte) bool {
+		chunks++
+		return chunks == 3
+	}
+
+	audio, deviceID, early, err := receiveAudio(stream, done)
+	if err != nil {
+		t.Fatalf("receiveAudio returned error: %v", err)
+	}
+	if !early {
+		t.Error("early = false, want true (done said the utterance ended)")
+	}
+	if want := []byte{0x01, 0x02, 0x03}; !bytes.Equal(audio, want) {
+		t.Errorf("audio = %v, want %v (only the first 3 chunks)", audio, want)
+	}
+	if deviceID != "vic-00e20100" {
+		t.Errorf("deviceID = %q, want %q", deviceID, "vic-00e20100")
+	}
+	if stream.recvs != 3 {
+		t.Errorf("Recv called %d times, want exactly 3 (must not read after done returns true)", stream.recvs)
 	}
 }
 

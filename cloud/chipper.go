@@ -24,6 +24,13 @@ import (
 // here plays the words back at the wrong speed.
 const chipperSampleRate = 48000
 
+// End-of-speech detection: stop reading the robot's audio once the user has
+// been silent this long after speaking (see speechEnded).
+var (
+	eosSilence  = 800 * time.Millisecond
+	eosMinAudio = 1500 * time.Millisecond
+)
+
 // chipperServer implements chipperpb.ChipperGrpcServer — the robot's voice path.
 // The live RPC on current firmware is the bidirectional stream StreamingIntentGraph:
 // the robot streams microphone audio up (16 kHz mono Opus-in-Ogg, ~120 ms chunks),
@@ -85,10 +92,13 @@ func (s *chipperServer) emit(deviceID, transcript, answer, stage, errMsg string,
 // stage is timestamped so our latency is attributable per-stage, not one black-box
 // number. Returning nil ends the RPC and closes the stream cleanly.
 func (s *chipperServer) StreamingIntentGraph(stream chipperpb.ChipperGrpc_StreamingIntentGraphServer) error {
-	audio, deviceID, err := receiveAudio(stream)
+	audio, deviceID, early, err := receiveAudio(stream, endOfSpeech)
 	if err != nil {
 		log.Printf("chipper: receiving audio failed: %v", err)
 		return err
+	}
+	if early {
+		log.Printf("chipper: end of speech detected after %d bytes — answering without waiting for the robot", len(audio))
 	}
 	// An aborted stream (robot hung up early) can leave us with no audio; there's
 	// nothing to decode, and it isn't an error.
@@ -236,10 +246,16 @@ func replyWithAnswer(stream chipperpb.ChipperGrpc_StreamingIntentGraphServer, tr
 }
 
 // receiveAudio drains the robot's upstream audio from the bidirectional stream and
-// returns the concatenated Opus-in-Ogg bytes plus the robot's device id. The robot
-// half-closes its send direction at end of speech, which surfaces as Recv()
-// returning io.EOF — the clean end-of-stream signal, not a failure.
-func receiveAudio(stream chipperpb.ChipperGrpc_StreamingIntentGraphServer) (audio []byte, deviceID string, err error) {
+// returns the concatenated Opus-in-Ogg bytes, the robot's device id, and whether we
+// stopped reading early. The robot half-closes its send direction at end of speech,
+// which surfaces as Recv() returning io.EOF — the clean end-of-stream signal, not a
+// failure.
+//
+// done (when non-nil) is called with the audio received so far after each chunk; if
+// it returns true we stop reading and report early=true. That is end-of-speech
+// detection: the robot keeps streaming until its own 6-second limit, so waiting for
+// EOF would delay the answer past the point the robot can still speak it.
+func receiveAudio(stream chipperpb.ChipperGrpc_StreamingIntentGraphServer, done func(audio []byte) bool) (audio []byte, deviceID string, early bool, err error) {
 	for {
 		req, err := stream.Recv()
 		if errors.Is(err, io.EOF) {
@@ -254,7 +270,7 @@ func receiveAudio(stream chipperpb.ChipperGrpc_StreamingIntentGraphServer) (audi
 				log.Printf("chipper: stream canceled by robot after %d bytes (aborted utterance)", len(audio))
 				break
 			}
-			return nil, "", err
+			return nil, "", false, err
 		}
 		audio = append(audio, req.GetInputAudio()...)
 		// Only the first message reliably carries the device id; don't let a
@@ -262,8 +278,27 @@ func receiveAudio(stream chipperpb.ChipperGrpc_StreamingIntentGraphServer) (audi
 		if id := req.GetDeviceId(); id != "" {
 			deviceID = id
 		}
+		if done != nil && done(audio) {
+			return audio, deviceID, true, nil
+		}
 	}
-	return audio, deviceID, nil
+	return audio, deviceID, false, nil
+}
+
+// endOfSpeech reports whether the Opus-in-Ogg bytes received so far already hold a
+// finished utterance: speech followed by enough trailing silence (see speechEnded).
+// Any decode or resample error means "not yet" — a half-received Ogg page is normal
+// mid-stream, so we just wait for more audio.
+func endOfSpeech(ogg []byte) bool {
+	pcm, err := decodeOggOpus(ogg)
+	if err != nil {
+		return false
+	}
+	pcm16k, err := resampleTo16k(bytesToPCM16(pcm), chipperSampleRate)
+	if err != nil {
+		return false
+	}
+	return speechEnded(pcm16k, eosMinAudio, eosSilence)
 }
 
 // decodeOggOpus turns one utterance of Opus-in-Ogg bytes into raw 16-bit

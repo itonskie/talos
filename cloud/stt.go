@@ -95,6 +95,35 @@ func voiceSegment(pcm []int16) (start, end int, hasSpeech bool) {
 	return start, end, true
 }
 
+// speechEnded reports whether 16 kHz mono pcm holds speech followed by at least
+// minSilence of trailing silence, and the whole buffer is at least minAudio long.
+// Returns false if the buffer is shorter than minAudio, or if no frame looks like
+// speech (no speech yet — keep waiting).
+func speechEnded(pcm []int16, minAudio, minSilence time.Duration) bool {
+	// Duration of n samples at whisperSampleRate: n * time.Second / whisperSampleRate.
+	// Short buffers can't end an utterance yet.
+	if len(pcm)*int(time.Second/whisperSampleRate) < int(minAudio) {
+		return false
+	}
+
+	// Walk whole frames, remembering where the last speech frame ended.
+	lastSpeech := 0
+	found := false
+	for i := 0; i+vadFrame <= len(pcm); i += vadFrame {
+		if frameIsSpeech(pcm[i : i+vadFrame]) {
+			lastSpeech = i + vadFrame
+			found = true
+		}
+	}
+	if !found {
+		return false
+	}
+
+	// Trailing silence = everything after the last speech frame.
+	trailing := len(pcm) - lastSpeech
+	return trailing*int(time.Second/whisperSampleRate) >= int(minSilence)
+}
+
 // frameIsSpeech reports whether one 30 ms frame (vadFrame samples) of 16 kHz mono
 // audio holds speech rather than silence or faint background hiss. This is the
 // core decision of voice-activity detection: get the bar too low and Whisper

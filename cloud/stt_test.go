@@ -50,6 +50,56 @@ func TestVoiceSegmentTrimsSilence(t *testing.T) {
 	}
 }
 
+// TestSpeechEnded checks end-of-speech detection on hand-built 16 kHz PCM: a loud
+// waveform (speech) followed by silence. speechEnded must say true only when enough
+// speech was heard AND enough silence followed it AND the buffer is long enough.
+func TestSpeechEnded(t *testing.T) {
+	const (
+		minAudio   = 1500 * time.Millisecond
+		minSilence = 800 * time.Millisecond
+	)
+
+	// buildPCM makes speechMS milliseconds of loud alternating waveform followed by
+	// silenceMS milliseconds of silence, at 16 kHz mono.
+	buildPCM := func(speechMS, silenceMS int) []int16 {
+		speechSamples := speechMS * whisperSampleRate / 1000
+		pcm := make([]int16, 0, speechSamples+silenceMS*whisperSampleRate/1000)
+		for i := 0; i < speechSamples; i++ {
+			if i%2 == 0 {
+				pcm = append(pcm, 6000)
+			} else {
+				pcm = append(pcm, -6000)
+			}
+		}
+		for i := 0; i < silenceMS*whisperSampleRate/1000; i++ {
+			pcm = append(pcm, 0)
+		}
+		return pcm
+	}
+
+	tests := []struct {
+		name      string
+		speechMS  int
+		silenceMS int
+		wantEnded bool
+		wantWhy   string
+	}{
+		{"speech then long silence", 2000, 1000, true, "2 s speech + 1 s silence ends the utterance"},
+		{"speech then short silence", 2000, 300, false, "0.3 s of silence is not enough to end on"},
+		{"pure silence", 0, 3000, false, "no speech at all — the user has not spoken yet"},
+		{"too little audio overall", 500, 900, false, "1.4 s total is under the 1.5 s minimum"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := speechEnded(buildPCM(tt.speechMS, tt.silenceMS), minAudio, minSilence)
+			if got != tt.wantEnded {
+				t.Errorf("speechEnded(%d ms speech, %d ms silence) = %v, want %v (%s)",
+					tt.speechMS, tt.silenceMS, got, tt.wantEnded, tt.wantWhy)
+			}
+		})
+	}
+}
+
 // TestResampleTo16k: 48 kHz -> 16 kHz is exactly 3:1, so 100 ms of input (4800
 // samples) becomes 100 ms of output (1600 samples); 16 kHz passes through
 // unchanged; a non-multiple rate is rejected rather than silently mangled.
