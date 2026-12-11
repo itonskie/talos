@@ -40,9 +40,13 @@ services:
       TALOS_GPU_KEY_FILE: /run/secrets/gpu-key
       # Skills like get_time answer in the server's local time, not the image's UTC.
       TZ: Asia/Manila
+      # Per-person memory (facts + every exchange); survives restarts and deploys.
+      TALOS_MEMORY_DB: /data/memory.db
+      TALOS_PERSON_ID: owner
     volumes:
       - /home/markoesterdal/gpu-switch/api-key:/run/secrets/gpu-key:ro
       - /etc/localtime:/etc/localtime:ro
+      - /srv/data/talos/brain:/data
 
   cloud:
     build: ../cloud

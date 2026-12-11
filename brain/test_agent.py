@@ -189,5 +189,31 @@ class ExtractTranscriptTest(unittest.TestCase):
         self.assertEqual(extract_transcript("User asked: hello there"), "hello there")
 
 
+class ContextTest(unittest.TestCase):
+    def test_context_is_appended_to_the_system_message(self):
+        registry = Registry()
+        llm = ScriptedLLM([{"role": "assistant", "content": "ok"}])
+        run_agent(
+            llm,
+            "User asked: hello",
+            registry,
+            context="Known facts about the user:\n- likes coffee",
+        )
+
+        messages, _ = llm.calls[0]
+        system = next(m for m in messages if m["role"] == "system")
+        self.assertIn("Known facts about the user:", system["content"])
+        self.assertIn("- likes coffee", system["content"])
+
+    def test_without_context_the_system_message_is_unchanged(self):
+        registry = Registry()
+        llm = ScriptedLLM([{"role": "assistant", "content": "ok"}])
+        run_agent(llm, "User asked: hello", registry)
+
+        messages, _ = llm.calls[0]
+        system = next(m for m in messages if m["role"] == "system")
+        self.assertNotIn("Known facts", system["content"])
+
+
 if __name__ == "__main__":
     unittest.main()

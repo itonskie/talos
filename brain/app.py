@@ -16,11 +16,13 @@ import json
 import os
 import threading
 import time
-from agent import run_agent
+from agent import run_agent, extract_transcript
 from llm import LLMClient, GPUWaker, LLMError
 from skills import REGISTRY
+import memory
 import skills_basic  # registers the basic skills on REGISTRY (import side effect)
 import skills_web  # registers web_search
+import skills_memory  # registers remember / forget / search_past_chats
 
 # When the LLM is down and we're waking the GPU, return this short reply instead of waiting.
 WAKING_REPLY = "One moment, my brain is waking up. Ask me again in a minute."
@@ -36,9 +38,10 @@ DEFAULT_LLM_MODEL = "qwen4-35b-a3b-ud-iq4_xs"
 class Brain:
     """Routes requests to the LLM or starts a GPU wake if it's down."""
 
-    def __init__(self, llm: LLMClient, waker: GPUWaker):
+    def __init__(self, llm: LLMClient, waker: GPUWaker, memory=None):
         self.llm = llm
         self.waker = waker
+        self.memory = memory
         self._waking = False
         self._wake_lock = threading.Lock()
 
@@ -47,7 +50,12 @@ class Brain:
         if self.llm.is_up():
             # 2 tool rounds (~1.5 s each) + the forced final answer keeps a web question
             # near the ~4 s tool-path budget; 4 rounds measured 7.3 s.
-            return run_agent(self.llm, prompt, REGISTRY, max_steps=2)
+            transcript = extract_transcript(prompt)
+            context = self.memory.context() if self.memory else ""
+            reply = run_agent(self.llm, prompt, REGISTRY, max_steps=2, context=context)
+            if self.memory and reply:
+                self.memory.add_turn(transcript, reply)
+            return reply
 
         self._start_wake()
         return WAKING_REPLY
@@ -79,6 +87,8 @@ def build_brain_from_env() -> Brain:
     llm_model = os.environ.get("TALOS_LLM_MODEL", DEFAULT_LLM_MODEL)
     gpu_mode_url = os.environ.get("TALOS_GPU_MODE_URL", "http://127.0.0.1:8097/mode")
     gpu_key_file = os.environ.get("TALOS_GPU_KEY_FILE", "/run/secrets/gpu-key")
+    memory_db = os.environ.get("TALOS_MEMORY_DB", "memory.db")
+    person_id = os.environ.get("TALOS_PERSON_ID", "owner")
 
     # Read the GPU API key if the file exists.
     api_key = None
@@ -90,8 +100,10 @@ def build_brain_from_env() -> Brain:
 
     llm = LLMClient(base_url=llm_url, model=llm_model)
     waker = GPUWaker(mode_url=gpu_mode_url, api_key=api_key)
+    store = memory.MemoryStore(memory_db, person_id)
+    memory.set_store(store)
 
-    return Brain(llm=llm, waker=waker)
+    return Brain(llm=llm, waker=waker, memory=store)
 
 
 class BrainHandler(BaseHTTPRequestHandler):

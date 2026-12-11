@@ -13,6 +13,7 @@ import urllib.request
 from http.server import ThreadingHTTPServer
 
 import app
+import memory
 from llm import LLMError
 
 
@@ -83,6 +84,24 @@ class BrainRoundTripTest(unittest.TestCase):
         status, body = self._post("/generate", {"prompt": "hello"})
         self.assertEqual(status, 200)
         self.assertEqual(body["reply"], "test answer")
+
+    def test_memory_store_records_the_turn(self):
+        store = memory.MemoryStore(":memory:", "owner")
+        llm = FakeLLM(up=True, reply="test answer")
+        waker = FakeWaker()
+        self.server.brain = app.Brain(llm=llm, waker=waker, memory=store)
+
+        prompt = "User asked: what do you like?\n\nYour spoken answer:"
+        status, body = self._post("/generate", {"prompt": prompt})
+        self.assertEqual(status, 200)
+        self.assertEqual(body["reply"], "test answer")
+
+        # The store kept one turn: the extracted transcript and the reply.
+        turns = store.recent_turns()
+        self.assertEqual(len(turns), 1)
+        question, answer = turns[0]
+        self.assertEqual(question, "what do you like?")
+        self.assertEqual(answer, "test answer")
 
     def test_llm_down_returns_waking_reply(self):
         llm = FakeLLM(up=False)

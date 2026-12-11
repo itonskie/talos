@@ -43,12 +43,15 @@ def extract_transcript(prompt: str) -> str:
     return rest[:end].strip()
 
 
-def run_agent(llm, prompt: str, registry: Registry, max_steps: int = 4) -> str:
+def run_agent(llm, prompt: str, registry: Registry, max_steps: int = 4, context: str = "") -> str:
     """Answer a prompt, running skills as the question needs them. LLMError propagates (the handler turns it into a 502)."""
+    # The model has no clock: without today's date it searched "2024", "2025", "2026"
+    # in turn for "the last race" and ran out of steps.
+    system_content = f"{TOOL_RULES} Today is {datetime.now():%A %d %B %Y, %H:%M}."
+    if context:
+        system_content += "\n\n" + context
     messages = [
-        # The model has no clock: without today's date it searched "2024", "2025", "2026"
-        # in turn for "the last race" and ran out of steps.
-        {"role": "system", "content": f"{TOOL_RULES} Today is {datetime.now():%A %d %B %Y, %H:%M}."},
+        {"role": "system", "content": system_content},
         {"role": "user", "content": prompt},
     ]
 
