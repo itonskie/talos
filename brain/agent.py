@@ -11,6 +11,7 @@ Two ways a question gets answered:
 """
 
 import json
+from datetime import datetime
 
 from skills import Registry
 
@@ -45,7 +46,9 @@ def extract_transcript(prompt: str) -> str:
 def run_agent(llm, prompt: str, registry: Registry, max_steps: int = 4) -> str:
     """Answer a prompt, running skills as the question needs them. LLMError propagates (the handler turns it into a 502)."""
     messages = [
-        {"role": "system", "content": TOOL_RULES},
+        # The model has no clock: without today's date it searched "2024", "2025", "2026"
+        # in turn for "the last race" and ran out of steps.
+        {"role": "system", "content": f"{TOOL_RULES} Today is {datetime.now():%A %d %B %Y, %H:%M}."},
         {"role": "user", "content": prompt},
     ]
 
@@ -90,4 +93,7 @@ def run_agent(llm, prompt: str, registry: Registry, max_steps: int = 4) -> str:
                 "content": result,
             })
 
-    return "Sorry, I got stuck on that one."
+    # Out of steps: ask once more WITHOUT tools, so the model must answer from the
+    # tool results it already has instead of searching again.
+    final = llm.chat_messages(messages)
+    return (final.get("content") or "").strip() or "Sorry, I got stuck on that one."

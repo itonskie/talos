@@ -20,6 +20,7 @@ from agent import run_agent
 from llm import LLMClient, GPUWaker, LLMError
 from skills import REGISTRY
 import skills_basic  # registers the basic skills on REGISTRY (import side effect)
+import skills_web  # registers web_search
 
 # When the LLM is down and we're waking the GPU, return this short reply instead of waiting.
 WAKING_REPLY = "One moment, my brain is waking up. Ask me again in a minute."
@@ -44,7 +45,9 @@ class Brain:
     def answer(self, prompt: str) -> str:
         """Return the agent's answer, or a waking message if the LLM is down."""
         if self.llm.is_up():
-            return run_agent(self.llm, prompt, REGISTRY)
+            # 2 tool rounds (~1.5 s each) + the forced final answer keeps a web question
+            # near the ~4 s tool-path budget; 4 rounds measured 7.3 s.
+            return run_agent(self.llm, prompt, REGISTRY, max_steps=2)
 
         self._start_wake()
         return WAKING_REPLY

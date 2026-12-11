@@ -152,7 +152,28 @@ class MaxStepsTest(unittest.TestCase):
         llm = AlwaysToolLLM()
         reply = run_agent(llm, "User asked: something complex", registry, max_steps=3)
 
+        # 3 tool rounds + 1 forced final call without tools; the fake still has no text.
         self.assertEqual(reply, "Sorry, I got stuck on that one.")
+        self.assertEqual(llm.calls, 4)
+
+    def test_forced_final_answer_after_max_steps(self):
+        registry = Registry()
+
+        @registry.skill()
+        def noop() -> str:
+            """Does nothing."""
+            return "ok"
+
+        class ToolsThenText(AlwaysToolLLM):
+            def chat_messages(self, messages, tools=None):
+                if tools is None:  # the forced final call
+                    self.calls += 1
+                    return {"role": "assistant", "content": "Best answer so far."}
+                return super().chat_messages(messages, tools)
+
+        llm = ToolsThenText()
+        reply = run_agent(llm, "User asked: something complex", registry, max_steps=2)
+        self.assertEqual(reply, "Best answer so far.")
         self.assertEqual(llm.calls, 3)
 
 
