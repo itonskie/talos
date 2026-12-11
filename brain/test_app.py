@@ -31,6 +31,11 @@ class FakeLLM:
             raise self._reply
         return self._reply
 
+    def chat_messages(self, messages, tools=None):
+        if isinstance(self._reply, Exception):
+            raise self._reply
+        return {"role": "assistant", "content": self._reply}
+
 
 class FakeWaker:
     """A fake GPU waker that can block on an event."""

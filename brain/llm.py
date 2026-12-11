@@ -24,13 +24,28 @@ class LLMClient:
 
     def chat(self, prompt: str) -> str:
         """Send a chat request and return the model's reply."""
+        message = self.chat_messages([{"role": "user", "content": prompt}])
+        content = (message.get("content") or "").strip()
+        if not content:
+            raise LLMError("LLM returned empty content")
+        return content
+
+    def chat_messages(self, messages: list[dict], tools: list[dict] | None = None) -> dict:
+        """Send a chat request with explicit messages and optional tools.
+
+        Returns the model's message dict, which may hold "content" and/or
+        "tool_calls". Empty content is allowed when the model answered with a
+        tool call. Same LLMError rules as chat().
+        """
         url = f"{self.base_url}/chat/completions"
         payload = {
             "model": self.model,
             "max_tokens": self.max_tokens,
             "reasoning_effort": "none",
-            "messages": [{"role": "user", "content": prompt}]
+            "messages": messages
         }
+        if tools is not None:
+            payload["tools"] = tools
 
         try:
             data = json.dumps(payload).encode("utf-8")
@@ -44,10 +59,11 @@ class LLMClient:
                     raise LLMError(f"LLM returned status {resp.status}")
 
                 body = json.loads(resp.read())
-                content = body["choices"][0]["message"]["content"].strip()
-                if not content:
+                message = body["choices"][0]["message"]
+                content = (message.get("content") or "").strip()
+                if not content and not message.get("tool_calls"):
                     raise LLMError("LLM returned empty content")
-                return content
+                return message
 
         except LLMError:
             raise

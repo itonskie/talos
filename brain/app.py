@@ -16,7 +16,10 @@ import json
 import os
 import threading
 import time
+from agent import run_agent
 from llm import LLMClient, GPUWaker, LLMError
+from skills import REGISTRY
+import skills_basic  # registers the basic skills on REGISTRY (import side effect)
 
 # When the LLM is down and we're waking the GPU, return this short reply instead of waiting.
 WAKING_REPLY = "One moment, my brain is waking up. Ask me again in a minute."
@@ -39,9 +42,9 @@ class Brain:
         self._wake_lock = threading.Lock()
 
     def answer(self, prompt: str) -> str:
-        """Return the LLM's answer, or a waking message if the LLM is down."""
+        """Return the agent's answer, or a waking message if the LLM is down."""
         if self.llm.is_up():
-            return self.llm.chat(prompt)
+            return run_agent(self.llm, prompt, REGISTRY)
 
         self._start_wake()
         return WAKING_REPLY

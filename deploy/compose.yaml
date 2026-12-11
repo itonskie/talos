@@ -38,8 +38,11 @@ services:
       TALOS_LLM_MODEL: qwen4-35b-a3b-ud-iq4_xs
       TALOS_GPU_MODE_URL: http://127.0.0.1:8097/mode
       TALOS_GPU_KEY_FILE: /run/secrets/gpu-key
+      # Skills like get_time answer in the server's local time, not the image's UTC.
+      TZ: Asia/Manila
     volumes:
       - /home/markoesterdal/gpu-switch/api-key:/run/secrets/gpu-key:ro
+      - /etc/localtime:/etc/localtime:ro
 
   cloud:
     build: ../cloud

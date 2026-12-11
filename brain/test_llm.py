@@ -81,6 +81,37 @@ class LLMClientTest(unittest.TestCase):
         self.assertEqual(body["reasoning_effort"], "none")
         self.assertEqual(body["messages"], [{"role": "user", "content": "hello"}])
 
+    def test_chat_messages_sends_tools_only_when_given(self):
+        client = LLMClient(base_url=f"http://127.0.0.1:{self.port}/v1", model="test-model")
+        messages = [{"role": "user", "content": "hello"}]
+
+        client.chat_messages(messages)
+        body = FakeOpenAIServer.last_request["body"]
+        self.assertEqual(body["messages"], messages)
+        self.assertNotIn("tools", body)
+
+        tools = [{"type": "function", "function": {
+            "name": "get_time", "description": "Get the time.",
+            "parameters": {"type": "object", "properties": {}, "required": []},
+        }}]
+        client.chat_messages(messages, tools)
+        body = FakeOpenAIServer.last_request["body"]
+        self.assertEqual(body["tools"], tools)
+
+    def test_chat_messages_returns_message_with_tool_calls(self):
+        FakeOpenAIServer.response_body = {"choices": [{"message": {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [{"id": "call_1", "type": "function",
+                            "function": {"name": "get_time", "arguments": "{}"}}],
+        }}]}
+        client = LLMClient(base_url=f"http://127.0.0.1:{self.port}/v1", model="test-model")
+        message = client.chat_messages([{"role": "user", "content": "hello"}])
+
+        # Empty content is fine when the model answered with a tool call.
+        self.assertIsNone(message["content"])
+        self.assertEqual(message["tool_calls"][0]["function"]["name"], "get_time")
+
     def test_chat_raises_on_500(self):
         FakeOpenAIServer.response_status = 500
         client = LLMClient(base_url=f"http://127.0.0.1:{self.port}/v1", model="test-model")
